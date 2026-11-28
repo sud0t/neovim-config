@@ -1,11 +1,18 @@
+--- AstroLSP's two keys for signature help in normal mode run this instead of `vim.lsp.buf.signature_help()`,
+--- which shows nothing unless the cursor is between the parentheses of a call (user/signature_help.lua).
+local function signature_help()
+  return {
+    function() require("user.signature_help").show() end,
+    desc = "Signature help",
+    cond = "textDocument/signatureHelp",
+  }
+end
+
 ---@type LazySpec
 return {
   "AstroNvim/astrolsp",
   ---@type AstroLSPOpts
   opts = {
-    features = {
-      inlay_hints = true, -- <Leader>uH toggles them per buffer
-    },
     formatting = {
       -- Go's convention; every other filetype is formatted by hand
       format_on_save = { enabled = true, allow_filetypes = { "go" } },
@@ -31,8 +38,37 @@ return {
       -- would be formatted twice, since the lua pack already runs stylua through none-ls
       stylua = false,
     },
+    autocmds = {
+      -- ghost text with the parameters (and defaults) still missing from the call under the cursor
+      signature_ghost = {
+        cond = "textDocument/signatureHelp",
+        {
+          event = { "CursorMovedI", "TextChangedI" },
+          desc = "Update signature ghost text",
+          callback = function(args) require("user.signature_ghost").schedule(args.buf) end,
+        },
+        {
+          event = { "InsertLeave", "BufLeave" },
+          desc = "Clear signature ghost text",
+          callback = function(args) require("user.signature_ghost").clear(args.buf) end,
+        },
+      },
+    },
     mappings = {
       n = {
+        ["<Leader>lh"] = signature_help(),
+        gK = signature_help(),
+        -- one key for both kinds of ghost text in a call, off at startup: the parameters still missing, and the
+        -- server's inlay hints (`file=` before an argument), which <Leader>uh and <Leader>uH switch alone
+        ["<Leader>uG"] = {
+          function()
+            local on = require("user.signature_ghost").toggle()
+            vim.lsp.inlay_hint.enable(on)
+            vim.notify("Signature ghost text and inlay hints " .. (on and "enabled" or "disabled"))
+          end,
+          desc = "Toggle signature ghost text and inlay hints",
+          cond = "textDocument/signatureHelp",
+        },
         -- `vim.lsp.codelens.run()` asks again and fails on rust-analyzer's "content modified": run the lens
         -- already on screen, and ask only when none is cached.
         ["<Leader>lL"] = {
@@ -59,6 +95,13 @@ return {
           end,
           desc = "LSP CodeLens run",
           cond = "textDocument/codeLens",
+        },
+      },
+      i = {
+        ["<M-s>"] = {
+          function() require("user.signature_ghost").accept() end,
+          desc = "Insert signature ghost text / next placeholder",
+          cond = "textDocument/signatureHelp",
         },
       },
     },

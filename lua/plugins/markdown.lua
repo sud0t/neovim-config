@@ -13,7 +13,7 @@ return {
         desc = "The Markdown preview's <Leader> mapping",
         callback = function(ev)
           local function preview() require("user.markdown_preview").open(ev.buf) end
-          local maps = { n = { ["<Leader>gm"] = { preview, desc = "Markdown as GitHub shows it" } } }
+          local maps = { n = { ["<Leader>gm"] = { preview, desc = "Render markdown in browser" } } }
           require("astrocore").set_mappings(maps, { buffer = ev.buf })
         end,
       },
