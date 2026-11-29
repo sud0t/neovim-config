@@ -1615,10 +1615,11 @@ local work = base .. "/work"
 vim.fn.mkdir(work .. "/.git", "p")
 local staged = true
 local patch, subjects = "diff --git a/mean.lua b/mean.lua\n-mean = total / count\n+mean = 0", "Add the mean"
+local numstat = "1\t1\tmean.lua"
 local function git(line)
   if has(line, "rev-parse --show-toplevel") then return work end
   if has(line, "--stat") then return staged and " mean.lua | 2 +-\n 1 file changed" or "" end
-  if has(line, "--numstat") then return "1\t1\tmean.lua" end
+  if has(line, "--numstat") then return numstat end
   if has(line, "--patch") then return patch end
   if has(line, "log -8") then return subjects end
   return ""
@@ -1665,7 +1666,7 @@ local commit_prompt = vim.tbl_get(call.body, "messages", 2, "content") or ""
 ok(
   "commit: the model gets the diff in a fence and is asked for the message alone",
   has(commit_prompt, "```diff\ndiff --git a/mean.lua b/mean.lua")
-    and has(commit_prompt, "Format: one line only.")
+    and has(commit_prompt, "Format: one line only, the subject, whose first word is a verb with nothing before it")
     and has(vim.tbl_get(call.body, "messages", 1, "content"), "Reply with the commit message only"),
   commit_prompt
 )
@@ -1695,6 +1696,97 @@ ok(
 )
 ok("commit: text from the repository is in the prompt as it is", has(commit_prompt, subjects), commit_prompt)
 ok("commit: each text in a fence of its own length", has(commit_prompt, "\n````\n" .. subjects .. "\n````\n"))
+
+--- What <Leader>Ac sends for a commit of the files `changed` (rows of numstat) in a repository with the
+--- subjects `recent`: the instructions and the message.
+local function commit_request(recent, changed)
+  patch, subjects, numstat = "diff --git a/mean.lua b/mean.lua\n+mean = 0", recent, changed or "1\t1\tlua/mean.lua"
+  ai = ollama { '{"message":{"content":"Guard the mean"},"done":true,"done_reason":"stop"}' }
+  world.git = git
+  vim.api.nvim_buf_set_lines(0, 0, 1, false, { "" })
+  require("user.ai.commit").open()
+  settle()
+  local messages = (called("/api/chat")[1] or { body = {} }).body.messages or {}
+  return vim.tbl_get(messages, 1, "content") or "", vim.tbl_get(messages, 2, "content") or ""
+end
+local function all_in(text, pieces)
+  for _, piece in ipairs(pieces) do
+    if not has(text, piece) then return false end
+  end
+  return true
+end
+
+local rules, question = commit_request "Add the mean\nFix the median\ndocs: name the keys"
+ok(
+  "commit: subjects without a prefix: a verb with a capital letter, and nothing before it",
+  all_in(rules, { 'It starts with a verb, with a capital letter: "Add ...", "Fix ..."', '"Add", not "Added"' })
+    and not has(rules, "type(scope)")
+    and has(question, "(do not copy a prefix or a past tense from them)"),
+  rules .. question
+)
+ok("commit: every placeholder of the instructions is filled", not rules:find "[{}%%]", rules)
+ok(
+  "commit: the recent subjects are question for without the merges",
+  #vim.tbl_filter(function(c) return has(c.line, "log -8 --no-merges --format=%s") end, gits()) == 1
+)
+local conventional = "fix(mean): guard an empty list\nfeat!: add the median\ndocs(readme): name the keys\nBump it"
+rules, question = commit_request(conventional)
+ok(
+  "commit: subjects of Conventional Commits: a type the model chooses, and the verbs in lowercase",
+  all_in(rules, {
+    'Its form is "type(scope): summary"',
+    "type is the kind of change: fix when",
+    "summary starts with a verb, in lowercase.",
+    '"add", not "added"',
+  })
+    and has(question, 'Format: one line only, the subject as "type(scope): summary", at most 60 characters.')
+    and has(question, "Recent commit subjects in this repository, for the style:"),
+  rules .. question
+)
+for type, changed in pairs {
+  docs = "2\t0\tREADME.md\n1\t1\tdocs/keys.txt\n0\t3\tlua/mean/NOTES.rst",
+  test = "4\t0\ttests/mean.lua\n1\t0\tlua/mean_spec.lua\n2\t2\tsrc/mean.test.ts",
+  ci = "1\t1\t.github/workflows/ci.yml",
+} do
+  rules, question = commit_request(conventional, changed)
+  ok(
+    ("commit: files that are all of one kind: the type is told (%s)"):format(type),
+    has(rules, ('type is "%s": this commit changes only'):format(type))
+      and not has(rules, "type is the kind of change")
+      and has(question, ('the subject as "%s(scope): summary"'):format(type)),
+    rules .. question
+  )
+end
+rules = commit_request(conventional, "2\t0\tREADME.md\n1\t1\tlua/mean.lua")
+ok("commit: files of several kinds: the model chooses the type", has(rules, "type is the kind of change"), rules)
+rules = commit_request("Add the mean", "2\t0\tREADME.md")
+ok("commit: no type without Conventional Commits", not has(rules, "type is"), rules)
+rules, question = commit_request "mean: Guard an empty list\nlua/median: Add it\nall: Rename the keys\nBump it"
+ok(
+  "commit: subjects with another prefix: the area that changed, and the case of what follows it",
+  all_in(rules, { 'Its form is "area: summary"', "summary starts with a verb, with a capital letter." })
+    and has(question, 'the subject as "area: summary"'),
+  rules .. question
+)
+rules = commit_request "fix: guard it\nfeat: add it\nchore: bump it\ndocs: name it\nAdd it\nRemove it\nMove it\n1.2.0"
+ok(
+  "commit: a form that half of the subjects have is not the repository's, and neither is the case it is written in",
+  has(rules, 'It starts with a verb, with a capital letter: "Add ...", "Fix ...". No prefix before the verb.'),
+  rules
+)
+rules, question = commit_request ""
+ok(
+  "commit: a repository without commits: git's own style, and no subjects in the message",
+  has(rules, "It starts with a verb, with a capital letter") and not has(question, "Recent commit subjects"),
+  rules .. question
+)
+rules, question = commit_request("Add the mean", "30\t30\tlua/mean.lua\n30\t30\tlua/median.lua\n10\t0\tlua/mode.lua")
+ok(
+  "commit: a larger change: bullets below the subject",
+  has(rules, "Below the subject: a blank line, then 2 or 3 bullets.")
+    and has(question, "at most 60 characters, a blank line, then 2 or 3 short bullets."),
+  rules .. question
+)
 vim.cmd.bwipeout { bang = true }
 
 ---------------------------------------------------------------------------------------------------- the settings window

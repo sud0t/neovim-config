@@ -1,18 +1,29 @@
 -- <Leader>Ac in the editor `git commit` opens (COMMIT_EDITMSG): write the commit's message with the AI chosen
 -- with <Leader>As, into the buffer as the model writes it, above git's comment lines. `u` takes it out again;
 -- the key again writes another one (or cancels the one being written).
--- How much is written follows the size of the change (`measure`, `tier_of`): one line for a small one, a few
--- bullets below it for a larger one. The model is told the format as a fact: left to judge the size itself,
--- the local model answers with one line for every change.
+-- The instructions are written for the local model, which follows a rule it is given and judges badly. What
+-- can be worked out here is therefore told to it as a fact: how much to write, from the size of the change
+-- (`measure`, `tier_of`), the form of the first line, from the repository's recent subjects (`style_of`), and
+-- the type of a commit whose files are all of one kind (`kind_of`). docs/commit-messages.md has the conventions
+-- the instructions come from and what was measured.
 local M = {}
 
+-- The lengths asked for are below the ones accepted (72, git's width for a message): the local model overruns
+-- what it is asked for by some characters. `{Verb}` is written in the case the repository writes it in.
 local instructions = [[
-You write git commit messages. You are given the list of changed files, recent commit subjects of the repository and the diff of the whole commit.
+You write the message of a git commit. You are given the changed files, recent commit subjects of the repository and the diff of the whole commit.
 
-Rules:
-- The message covers the commit as a whole: say what the change achieves, not what happened in each file. Never write one line per file.
-- First line: a summary of at most 60 characters, imperative mood, no trailing period. Follow the style of the recent commit subjects (prefixes, capitalisation); do not add a "feat:"/"fix:" prefix unless they use one.
-- Describe only what the diff shows. Do not invent reasons, do not mention files that did not change.]]
+The first line is the subject. It names the main change of the whole commit, not one file of it.
+- When code changed together with its tests, documentation or configuration, the main change is the one in the code.
+%s
+- Use the base form of the verb, as in an order: "{Add}", not "{Added}", "{Adds}" or "{Adding}".
+- Choose the verb by what the diff shows: {Add} for something new, {Remove} for something deleted, {Fix} for wrong behaviour made right, {Rename} for a new name, {Move} for a new place, {Change} or {Replace} for behaviour made different, {Document} when only documentation or comments changed.
+- After the verb, name the thing that changed with words from the diff: a function, an option, a key, a command, a section. "{Fix} bug" and "{Update} code" name nothing.
+- At most 60 characters. No period at the end.
+
+Write only what the "+" and "-" lines show:
+- Do not guess a reason or a benefit. Never write "improve", "ensure", "for clarity" or "comprehensive".
+- Never mention a file that is not among the changed files.]]
 
 -- What goes below the first line per size of change: how many `bullets`; `label` is its name in the note.
 local tiers = {
@@ -23,25 +34,36 @@ local tiers = {
 
 local body_instructions = [[
 
-- Below the first line: a blank line, then %s bullets starting with "- ", each under 72 characters.
-- Each bullet names one part of the change and what it does, adding what the first line leaves out. Edits to several files that serve one purpose are one bullet; never start a bullet with a file name.]]
 
---- The size of a change out of `git diff --numstat`: { files, lines }, the lines being added plus removed. A
---- file without changed lines (a rename, a mode change) does not count; a binary file counts as a file.
-local function measure(numstat)
-  local files, lines = 0, 0
+Below the subject: a blank line, then %s bullets.
+- Each bullet starts with "- " and a verb in base form, and names one part of the change that the subject leaves out.
+- Each bullet is one short line of at most 60 characters.
+- Edits to several files that serve one purpose are one bullet. Never start a bullet with a file name.]]
+
+--- The files of `git diff --numstat`: a list of { path, lines }, the lines being added plus removed, and nil
+--- for a binary file.
+local function changed_files(numstat)
+  local files = {}
   for line in (numstat or ""):gmatch "[^\n]+" do
-    local added, removed = line:match "^(%S+)\t(%S+)\t"
-    if added == "-" then
-      files = files + 1
-    elseif added then
-      local changed = (tonumber(added) or 0) + (tonumber(removed) or 0)
-      if changed > 0 then
-        files, lines = files + 1, lines + changed
-      end
+    local added, removed, path = line:match "^(%S+)\t(%S+)\t(.+)"
+    if added then
+      files[#files + 1] =
+        { path = path, lines = added ~= "-" and (tonumber(added) or 0) + (tonumber(removed) or 0) or nil }
     end
   end
-  return { files = files, lines = lines }
+  return files
+end
+
+--- The size of a change: { files, lines } of `files` (from `changed_files`). A file without changed lines (a
+--- rename, a mode change) does not count; a binary file counts as a file.
+local function measure(files)
+  local count, lines = 0, 0
+  for _, file in ipairs(files) do
+    if file.lines ~= 0 then
+      count, lines = count + 1, lines + (file.lines or 0)
+    end
+  end
+  return { files = count, lines = lines }
 end
 
 --- "small", "medium" or "large" for a size.
@@ -53,9 +75,109 @@ local function tier_of(size)
   return "medium"
 end
 
--- What fits the local model's 8k context next to the instructions and the answer (~3 characters per token for
--- diffs); a provider's model (<Leader>As) takes far more
-local function max_prompt_chars() return require("user.ai").is_local() and 18000 or 300000 end
+-- A commit whose files are all of one kind has that type, whatever the diff reads like (a changelog entry
+-- about a fix is not a fix): `type` in Conventional Commits, `what` the instructions call the files, and the
+-- patterns one of which the path of every file matches.
+local kinds = {
+  {
+    type = "docs",
+    what = "documentation",
+    paths = { "%.md$", "%.rst$", "%.adoc$", "^docs?/", "/docs?/", "^README", "/README" },
+  },
+  {
+    type = "test",
+    what = "tests",
+    paths = { "^tests?/", "/tests?/", "^spec/", "/spec/", "_test%.%w+$", "_spec%.%w+$", "%.test%.%w+$", "%.spec%.%w+$" },
+  },
+  {
+    type = "ci",
+    what = "CI configuration",
+    paths = { "^%.github/workflows/", "^%.gitlab%-ci%.yml$", "^%.circleci/" },
+  },
+}
+
+--- The entry of `kinds` that every one of `files` (from `changed_files`) is of, or nil.
+local function kind_of(files)
+  local function is(file, kind)
+    for _, pattern in ipairs(kind.paths) do
+      if file.path:find(pattern) then return true end
+    end
+    return false
+  end
+  for _, kind in ipairs(kinds) do
+    local all = #files > 0
+    for _, file in ipairs(files) do
+      all = all and is(file, kind)
+    end
+    if all then return kind end
+  end
+end
+
+-- The types of Conventional Commits (conventionalcommits.org, with the list of Angular's convention)
+local conventional_types =
+  { "feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert" }
+
+--- How a repository writes its subjects, out of its recent ones (`log`, a subject per line): { form, capital }.
+--- `form` is "type" for Conventional Commits ("fix(scope): ..."), "area" for another word and a colon
+--- ("errgroup: ...", as git, Linux and Go write them) and "plain" for a sentence alone. A form counts when more
+--- than half of the subjects have it. `capital` says whether the sentence starts with a capital letter in the
+--- subjects of that form: those of another form do not have a say. Without subjects the style is that of
+--- git's own messages: plain, with a capital letter.
+local function style_of(log)
+  local subjects = vim.split(log, "\n", { trimempty = true })
+  local typed, prefixed = 0, 0
+  -- how many more sentences start with a capital letter than with a small one: after a prefix, and without one
+  local capitals = { [true] = 0, [false] = 0 }
+  for _, subject in ipairs(subjects) do
+    local sentence = subject:match "^[^%s:]+: (.*)"
+    if sentence then
+      prefixed = prefixed + 1
+      local word = subject:match "^(%l+)%b()!?: " or subject:match "^(%l+)!?: "
+      if vim.list_contains(conventional_types, word) then typed = typed + 1 end
+    end
+    local first = (sentence or subject):sub(1, 1)
+    local after_prefix = sentence ~= nil
+    if first:find "%u" then
+      capitals[after_prefix] = capitals[after_prefix] + 1
+    elseif first:find "%l" then
+      capitals[after_prefix] = capitals[after_prefix] - 1
+    end
+  end
+  local half = #subjects / 2
+  local form = typed > half and "type" or prefixed > half and "area" or "plain"
+  return { form = form, capital = capitals[form ~= "plain"] >= 0 }
+end
+
+--- The instructions for the form of the subject of the changes `c` (from `collect`).
+local function subject_form(c)
+  local verb = "starts with a verb, " .. (c.style.capital and "with a capital letter" or "in lowercase")
+  if c.style.form == "type" then
+    local type_rule = c.kind and ('type is "%s": this commit changes only %s.'):format(c.kind.type, c.kind.what)
+      or "type is the kind of change: fix when wrong behaviour is made right, feat when something new is added, "
+        .. "refactor when the behaviour stays the same, docs for documentation only, test for tests only, "
+        .. "build for build files or dependencies, ci for CI configuration, chore for other upkeep."
+    return table.concat({
+      '- Its form is "type(scope): summary", like the recent subjects.',
+      "- " .. type_rule,
+      "- scope is the part of the project that changed, in one word, as the recent subjects name it. "
+        .. 'When no part fits, write "type: summary".',
+      ("- summary %s."):format(verb),
+    }, "\n")
+  end
+  if c.style.form == "area" then
+    return table.concat({
+      '- Its form is "area: summary", like the recent subjects.',
+      "- area is the package, directory or component that changed, named the way the recent subjects name it.",
+      ("- summary %s."):format(verb),
+    }, "\n")
+  end
+  return ('- It %s: "{Add} ...", "{Fix} ...". No prefix before the verb.'):format(verb)
+end
+
+-- What fits the local model's 8k context next to the instructions, the answer and a second answer when the
+-- first is asked for again (a diff takes a token per 2.6 characters at worst, of those measured); a provider's
+-- model (<Leader>As) takes far more
+local function max_prompt_chars() return require("user.ai").is_local() and 16000 or 300000 end
 -- generated files: they are in the summary of changed files, their content only crowds out the real changes
 local noise = { ":(exclude)*.lock", ":(exclude)*-lock.json", ":(exclude)*.lock.json", ":(exclude)*.min.js" }
 
@@ -110,7 +232,7 @@ local function fit(diff, max)
 end
 
 --- The changes the commit of the COMMIT_EDITMSG buffer `bufnr` makes: { stat, diff, log, truncated, size,
---- tier }, or nil and the reason there are none.
+--- tier, style, kind }, or nil and the reason there are none.
 local function collect(bufnr)
   -- COMMIT_EDITMSG is in the git directory, which is not part of the work tree (and that of a worktree or
   -- submodule is somewhere else entirely): git started the editor in the repository
@@ -133,25 +255,37 @@ local function collect(bufnr)
   local function without_noise(option)
     return git(root, vim.list_extend(vim.list_extend(vim.deepcopy(base), { option, "--" }), noise))
   end
-  local log = git(root, { "log", "-8", "--format=%s" }) or ""
+  -- (the subject of a merge is git's wording, not the repository's)
+  local log = git(root, { "log", "-8", "--no-merges", "--format=%s" }) or ""
   -- the file list grows with the commit: the diff gets what it and the subjects leave of the budget
   local diff, truncated = fit(without_noise "--patch" or "", math.max(max_prompt_chars() - #stat - #log, 2000))
-  local size = measure(without_noise "--numstat")
-  return { stat = stat, diff = diff, truncated = truncated, log = log, size = size, tier = tier_of(size) }
+  local files = changed_files(without_noise "--numstat")
+  local size = measure(files)
+  return {
+    stat = stat,
+    diff = diff,
+    truncated = truncated,
+    log = log,
+    size = size,
+    tier = tier_of(size),
+    style = style_of(log),
+    kind = kind_of(files),
+  }
 end
 
---- The instructions for a change of the size `tier`.
-local function system(tier)
-  local bullets = tiers[tier].bullets
-  local parts = { instructions }
+--- The instructions for the changes `c` (from `collect`).
+local function system(c)
+  local bullets = tiers[c.tier].bullets
+  local parts = { instructions:format(subject_form(c)) }
   if bullets then
     parts[#parts + 1] = body_instructions:format(bullets)
-    if tier == "large" then parts[#parts + 1] = "\n- Leave out minor edits (formatting, comments, renames)." end
+    if c.tier == "large" then parts[#parts + 1] = "\n- Leave out minor edits (formatting, comments, renames)." end
   else
-    parts[#parts + 1] = "\n- This is a small change: write the first line only, nothing below it."
+    parts[#parts + 1] = "\n\nThis is a small change: write the subject only, nothing below it."
   end
-  parts[#parts + 1] = "\n- Reply with the commit message only: no code block, no explanation."
-  return table.concat(parts)
+  parts[#parts + 1] = "\n\nReply with the commit message only: no code block, no explanation."
+  local text = table.concat(parts)
+  return (text:gsub("{(%a+)}", function(verb) return c.style.capital and verb or verb:lower() end))
 end
 
 --- `text` from the repository as a fenced block, the fence longer than any run of backticks in the text.
@@ -169,7 +303,13 @@ local function prompt(c)
   local parts = { "Write the commit message for these changes.", "", "Changed files:" }
   vim.list_extend(parts, block(c.stat))
   if c.log ~= "" then
-    vim.list_extend(parts, { "", "Recent commit subjects in this repository, for the style:" })
+    vim.list_extend(parts, {
+      "",
+      -- (the local model takes a prefix or an "Added" from a single one of them over the instructions)
+      c.style.form == "plain"
+          and "Recent commit subjects in this repository (do not copy a prefix or a past tense from them):"
+        or "Recent commit subjects in this repository, for the style:",
+    })
     vim.list_extend(parts, block(c.log))
   end
   vim.list_extend(parts, {
@@ -177,11 +317,17 @@ local function prompt(c)
     c.truncated and "The diff (long files are cut short; the file list above is complete):" or "The diff:",
   })
   vim.list_extend(parts, block(c.diff, "diff"))
+  -- said again after the diff: what a small model read last is what it follows
+  local subject = ({
+    type = ('the subject as "%s(scope): summary"'):format(c.kind and c.kind.type or "type"),
+    area = 'the subject as "area: summary"',
+    plain = "the subject, whose first word is a verb with nothing before it",
+  })[c.style.form] .. ", at most 60 characters"
+  local bullets = tiers[c.tier].bullets
   vim.list_extend(parts, {
     "",
-    -- said again after the diff: what a small model read last is what it follows
-    tiers[c.tier].bullets and ("Format: the first line, a blank line, then %s bullets."):format(tiers[c.tier].bullets)
-      or "Format: one line only.",
+    bullets and ("Format: %s, a blank line, then %s short bullets."):format(subject, bullets)
+      or ("Format: one line only, %s."):format(subject),
   })
   return table.concat(parts, "\n")
 end
@@ -246,7 +392,7 @@ local function retry_prompt(lines, tier)
   if bullets and lines[1] ~= "" and not lines[2] then
     return (
       'Now write only the bullets that go below that line: %s bullets starting with "- ", one part of the '
-      .. "change each, under 72 characters. Do not repeat the first line."
+      .. "change each, at most 60 characters. Do not repeat the first line."
     ):format(bullets),
       true
   end
@@ -258,7 +404,7 @@ local writing = {} -- bufnr -> the request that is running for it
 local function write(bufnr, found)
   local ai = require "user.ai"
   local request = {
-    system = system(found.tier),
+    system = system(found),
     messages = { { role = "user", content = prompt(found) } },
     -- (the providers: a ceiling, not a target. A model's thinking counts towards it, and a low one can end
     -- the answer before any text)

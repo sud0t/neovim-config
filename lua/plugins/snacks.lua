@@ -46,6 +46,6 @@ return {
     for _, entry in ipairs(preset.keys) do
       if entry.action == "<Leader>n" then entry.action = ":enew" end
     end
-    table.insert(preset.keys, { key = "l", action = ":Leet", icon = "", desc = "LeetCode  " })
+    table.insert(preset.keys, { key = "c", action = ":Leet", icon = "", desc = "LeetCode  " })
   end,
 }
