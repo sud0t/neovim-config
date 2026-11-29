@@ -177,9 +177,10 @@ repository: what the configuration needs, where things are, and how to check a c
 
 On top of AstroNvim it has language packs from AstroCommunity, Git that is changed only from the file tree,
 debugging with nvim-dap-view, Jupyter cells in Python files, a preview of a Markdown buffer as github.com would
-show it (`<Leader>gm`, see "Markdown preview"), and AI on `<Leader>A`: actions and a chat with a local model,
-Claude or another provider, with the chat's tools in a sandbox. which-key shows the keys, and the header of each
-file in lua/plugins/ says what that file changes.
+show it (`<Leader>gm`, see "Markdown preview"), LeetCode with a sign-in that takes the session of LibreWolf or
+Firefox (`:Leet`, see "LeetCode"), and AI on `<Leader>A`: actions and a chat with a local model, Claude or another
+provider, with the chat's tools in a sandbox. which-key shows the keys, and the header of each file in
+lua/plugins/ says what that file changes.
 
 ## Install
 
@@ -202,7 +203,7 @@ Linux is assumed: lua/plugins/toggleterm.lua and lua/user/ai/claude_code.lua rea
 | Program | What calls it |
 |---|---|
 | `git` | lazy.nvim's first start (init.lua); the file tree's Git keys and the commit window (lua/user/git.lua, lua/user/git_commit.lua) |
-| `curl` | every AI request (lua/user/ai/stream.lua) |
+| `curl` | every AI request (lua/user/ai/stream.lua), and every request of leetcode.nvim, which sends them through plenary.nvim (lua/plugins/leetcode.lua) |
 | Ollama on localhost:11434 | the local model `qwen3:4b-instruct` of the AI actions and the chat (lua/user/ai/ollama.lua), and `qwen2.5-coder:1.5b-base` of the ghost-text completion (lua/plugins/minuet.lua) |
 | `claude` (Claude Code) | Claude through its login: `<Leader>AC` (lua/user/ai/claude_code.lua) and the AI actions (lua/user/ai/claude.lua) |
 | `claude-agent-acp` | CodeCompanion chats with Claude through the login; a Mason package that `<Leader>As` offers to install (lua/user/ai/chat.lua) |
@@ -213,7 +214,8 @@ Linux is assumed: lua/plugins/toggleterm.lua and lua/user/ai/claude_code.lua rea
 | `node` | the debug adapters for JavaScript and Lua (lua/plugins/dap.lua) |
 | `rustup` | finding the rust-analyzer of the active toolchain (lua/plugins/rust.lua) |
 | `cmark-gfm` | the Markdown preview on `<Leader>gm`; the Arch and Artix package of that name (lua/user/markdown_preview/init.lua) |
-| `xdg-open` | `vim.ui.open`: the page of the Markdown preview (lua/user/markdown_preview/init.lua) and the links in the Claude Code window (lua/user/ai/claude_code.lua) |
+| `sqlite3` | signing in to LeetCode from the browser: it reads the cookies from a copy of the browser's cookie database (lua/user/leetcode/firefox_cookies.lua) |
+| `xdg-open` | `vim.ui.open`: the page of the Markdown preview (lua/user/markdown_preview/init.lua), the LeetCode login page (lua/user/leetcode/init.lua) and the links in the Claude Code window (lua/user/ai/claude_code.lua) |
 
 ## Layout
 
@@ -224,8 +226,9 @@ Linux is assumed: lua/plugins/toggleterm.lua and lua/user/ai/claude_code.lua rea
 | lua/community.lua | The AstroCommunity modules that are imported: language packs, neotest, CodeCompanion, Diffview |
 | lua/plugins/ | One spec file per plugin or topic: what this configuration changes in AstroNvim's and the community's plugins, and the plugins it adds |
 | lua/polish.lua | Plain Lua that runs after the plugins are set up |
-| lua/user/ | This configuration's own modules: Git from the file tree (git.lua, git_prompts.lua, git_commit.lua), Jupyter cells (jupyter.lua), signature help on `<Leader>lh`, and its ghost text, which `<Leader>uG` switches with the inlay hints (signature_help.lua, signature_ghost.lua), two helpers for windows and keys, ai/ and markdown_preview/ |
+| lua/user/ | This configuration's own modules: Git from the file tree (git.lua, git_prompts.lua, git_commit.lua), Jupyter cells (jupyter.lua), signature help on `<Leader>lh`, and its ghost text, which `<Leader>uG` switches with the inlay hints (signature_help.lua, signature_ghost.lua), two helpers for windows and keys, ai/, leetcode/ and markdown_preview/ |
 | lua/user/ai/ | The AI actions, the chat and its tool sandbox: [docs/ai-modules.md](docs/ai-modules.md) is the map |
+| lua/user/leetcode/ | The sign-in to LeetCode with the session of LibreWolf or Firefox: "LeetCode" says what each module does |
 | lua/user/markdown_preview/ | The Markdown preview of `<Leader>gm`: "Markdown preview" says what each module does, and "Licence" where github-markdown-dark.css and emoji.json come from |
 | srt-ai.json | The rules of the tool sandbox: what the chat's commands and file tools may read and write |
 | ai-rules-local.md, ai-rules-cloud.md | Optional, and made from `<Leader>AS`: the instructions that go along with every chat (lua/user/ai/chat.lua) |
@@ -294,6 +297,72 @@ What the page does not prevent:
 - The page is a file that holds the buffer's text, unsaved changes included, until Neovim exits, and it stays in
   the temporary directory after a crash of Neovim.
 
+## LeetCode
+
+`:Leet` opens LeetCode in Neovim, through leetcode.nvim, which lua/plugins/leetcode.lua loads only when the
+command runs. The entry "LeetCode" of the dashboard, on `c`, runs it (lua/plugins/snacks.lua). The page of `:Leet`
+for a signed-out user has a first button, "Sign in (By Browser)", on `b`, and `:Leet cookie browser` does the
+same, also when you are signed in, to take the session again after the one Neovim holds has expired. Either takes
+the LeetCode session from the cookies of LibreWolf or Firefox. Nothing reads the browser unless you press the
+button or run the command. The plugin's own button "Sign in (By Cookie)", on `s`, where you paste a cookie, is
+unchanged.
+
+The sign-in is made by lua/user/leetcode/. firefox_cookies.lua looks in ~/.config/librewolf/librewolf,
+~/.librewolf, ~/.config/mozilla/firefox and ~/.mozilla/firefox, at each directory in them that has a
+`cookies.sqlite`. It copies that file, and its `-wal` and `-journal` files when they exist, into a new directory
+that only you can enter (mode 0700): in `$XDG_RUNTIME_DIR` when that is set, otherwise in Neovim's temporary
+directory. The browser locks the live database and keeps its newest rows in the `-wal` file, so SQLite never opens
+the live database, and nothing is written inside a profile. The `sqlite3` program reads the cookies `csrftoken`
+and `LEETCODE_SESSION` of leetcode.com from the copy, and the copy is deleted when it has been read or the read
+has failed. session.lua then takes, of all the profiles, the newest `LEETCODE_SESSION` that has not expired, with
+the newest `csrftoken` of its profile that has not expired.
+
+With a session, init.lua stores it in leetcode.nvim's cookie file (~/.cache/nvim/leetcode/cookie), has the plugin
+check it with LeetCode in the background, for 20 s at most, and opens the menu. A notification titled
+"LeetCode sign-in" names the account and the browser profile, so that a session of another account than the one
+you meant is seen. Without one, it opens https://leetcode.com/accounts/login/ with `vim.ui.open` and reads the
+cookies again every 2 s, for up to 3 minutes or until a session appears. To stop waiting, press `b` again or run
+`:Leet cookie browser` again; `:Leet exit` stops it too, without a message. While LeetCode checks a session, a
+press stops nothing: the check ends by itself. A session that LeetCode refuses is not taken again: the sign-in
+page comes back, and the login page opens, unless the sign-in is already waiting, when it stops with a message.
+When no profile has a cookie database or none can be read, when `sqlite3` is missing, or when the cookie has
+characters that a cookie cannot have, no page opens: the notification says so and points to "Sign in (By Cookie)".
+No notification holds a cookie value.
+
+What the sign-in cannot do:
+
+- A sign-in made in a container tab or in a private window cannot be read: the cookies of a container tab are
+  marked with the container, and a private window keeps its cookies off disk. The login page opens with a note to
+  use a normal window, and a wait that finds nothing ends after 3 minutes with a message that asks for one too.
+- The login page opens in the default browser, so it helps only when that is LibreWolf or Firefox, the two whose
+  profiles are read. With another default, sign in in one of them, or paste a cookie.
+- Only a cookie database of schema version 17 is read; with another, the message names the version that it found.
+- LibreWolf clears its cookies when it closes, by default, so its session can be read only until then. Neovim
+  keeps its own copy in its cookie file meanwhile. An exception for leetcode.com in LibreWolf's cookie settings
+  keeps the session across restarts of LibreWolf.
+
+Who can see the session:
+
+- The session is in the browser's profile already, unencrypted.
+- The copy of the whole cookie database, with the cookies of every site, exists for the time `sqlite3` takes to
+  read it, in the private directory. A crash of Neovim at that moment leaves it there: as a directory
+  `nvim-leetcode-` and six more characters in `$XDG_RUNTIME_DIR`, or as a `cookies.sqlite` in Neovim's temporary
+  directory.
+- The cookie file has mode 0600, in a directory of mode 0700 that the plugin makes. A file that the paste prompt
+  makes has mode 0644 under the usual umask until `:Leet` starts again, which narrows an existing cookie file to
+  0600 each time.
+- leetcode.nvim puts the cookie on `curl`'s command line in every request, where the other users of the machine
+  can read it through /proc. The sign-in from the browser does not change that.
+
+lua/user/leetcode/plugin.lua is the only code that touches parts of leetcode.nvim that are not its API: the
+buttons of its sign-in page, its `:Leet cookie` commands, its cookie file, its check of a session with LeetCode,
+its menu and its signed-in state. Run `tests/run.sh leetcode` before you keep an update of the plugin in
+lazy-lock.json; an error that begins "leetcode.nvim changed:" comes from the same checks. After an update of
+LibreWolf or Firefox, a message that names another schema version means that its cookie database has changed: the
+comment on `SCHEMA` in lua/user/leetcode/firefox_cookies.lua says what to check in Firefox's source before another
+version is added. The test reads no real profile: the header of tests/leetcode.lua lists what is left to check by
+hand with LibreWolf.
+
 ## Tests and linters
 
 ```sh
@@ -320,6 +389,10 @@ not run them. Before you run a test or add one:
   file says what it covers and what is left to check by hand.
 - Run `tests/run.sh ai_sandbox ai_sandbox_chat` before you keep an update of CodeCompanion in lazy-lock.json: the
   sandbox wraps functions that are not part of the plugin's API.
+- Run `tests/run.sh leetcode` before you keep an update of leetcode.nvim in lazy-lock.json: the sign-in from the
+  browser uses parts of the plugin that are not its API. The test needs `sqlite3`. It starts no browser, reaches
+  no network and reads no real profile, and it refuses to run outside tests/run.sh, which gives it a cache
+  directory of its own: it writes and deletes leetcode.nvim's cookie file.
 - tests/jupyter.lua needs `jupytext`.
 - tests/multicursor.lua checks the cursors only in a Neovim that has them (0.13 and later): put one first in
   `PATH`. In an older Neovim it checks that the keys stay unmapped.
