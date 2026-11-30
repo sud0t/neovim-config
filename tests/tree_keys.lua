@@ -206,6 +206,64 @@ local run, err = xpcall(function()
   ok("a later global <Leader> key is hidden on the next entry", is_hidden "<Leader>~", vim.inspect(own "<Leader>~"))
   vim.keymap.del("n", "<Leader>~")
 
+  -- user/hidden_keys.lua beyond the tree's use: what hide returns, a buffer's own keys, and putting keys back
+  local hidden_keys = require "user.hidden_keys"
+  local scratch = vim.api.nvim_create_buf(false, true)
+  local function scratch_map(lhs)
+    local map = vim.api.nvim_buf_call(scratch, function() return vim.fn.maparg(lhs, "n", false, true) end)
+    return map.buffer == 1 and map or nil
+  end
+  local function tilde(lhs) return vim.startswith(lhs, leader .. "~") end
+  local ran = {}
+  local function key_of(name)
+    return function() ran[#ran + 1] = name end
+  end
+  vim.keymap.set("n", "<Leader>~", "<Nop>", { desc = "a global key" })
+  vim.keymap.set("n", "<Leader>~j", key_of "stub", { buffer = scratch, desc = "a feature's stub" })
+  local shadowed = hidden_keys.hide(scratch, tilde)
+  ok(
+    "hide returns the global key it shadowed",
+    #shadowed == 1 and shadowed[1].lhs == leader .. "~" and shadowed[1].mode == "n" and shadowed[1].own == nil,
+    vim.inspect(shadowed)
+  )
+  ok("hide shadows nothing more when called again", #hidden_keys.hide(scratch, tilde) == 0)
+  local own_shadowed = hidden_keys.hide_own(scratch, tilde)
+  ok(
+    "hide_own shadows the buffer's own key, and not hide's shadow",
+    #own_shadowed == 1 and own_shadowed[1].lhs == leader .. "~j" and own_shadowed[1].own.desc == "a feature's stub",
+    vim.inspect(own_shadowed)
+  )
+  ok("which does nothing then", (scratch_map "<Leader>~j" or {}).desc == "which_key_ignore")
+  ok("hide_own shadows nothing more when called again", #hidden_keys.hide_own(scratch, tilde) == 0)
+  vim.list_extend(shadowed, own_shadowed)
+  -- as lazy.nvim's key handler does when the plugin of a filetype's keys loads: away with the buffer's mapping,
+  -- which is the shadow by now, and in with the plugin's real key
+  vim.keymap.del("n", "<Leader>~j", { buffer = scratch })
+  vim.keymap.set("n", "<Leader>~j", key_of "real", { buffer = scratch, desc = "the real key" })
+  vim.list_extend(shadowed, hidden_keys.hide_own(scratch, tilde))
+  ok("hide_own shadows a key put back over its shadow", (scratch_map "<Leader>~j" or {}).desc == "which_key_ignore")
+  hidden_keys.restore(scratch, shadowed)
+  ok(
+    "restore takes away the shadow of a global key",
+    scratch_map "<Leader>~" == nil,
+    vim.inspect(scratch_map "<Leader>~")
+  )
+  local back = scratch_map "<Leader>~j" or {}
+  ok(
+    "and puts back the latest real key of the buffer's own, not the stub",
+    back.desc == "the real key",
+    vim.inspect(back)
+  )
+  if back.callback then back.callback() end
+  ok("which runs", vim.deep_equal(ran, { "real" }), vim.inspect(ran))
+  -- a key whose shadow something replaced after the last hide stays as it is now
+  shadowed = hidden_keys.hide_own(scratch, tilde)
+  vim.keymap.set("n", "<Leader>~j", key_of "newer", { buffer = scratch, desc = "a newer key" })
+  hidden_keys.restore(scratch, shadowed)
+  ok("restore leaves a key whose shadow was replaced", (scratch_map "<Leader>~j" or {}).desc == "a newer key")
+  vim.keymap.del("n", "<Leader>~")
+  vim.api.nvim_buf_delete(scratch, { force = true })
+
   go_to "a.txt"
   press "Vj<Tab>"
   ok("<Tab> selects the highlighted files", selected() == 2, selected())

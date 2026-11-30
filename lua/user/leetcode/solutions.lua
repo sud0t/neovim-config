@@ -1,0 +1,77 @@
+-- What becomes of a problem's solution file: the edits are written when its window closes (leetcode.nvim deletes
+-- the buffer right after, edits and all), the problem is closed with a question to save, and the code is reset to
+-- LeetCode's template after a question.
+--
+-- Writing on close: whenever a modified solution stops being shown (BufHidden, which comes before the plugin's
+-- scheduled delete in lua/leetcode-ui/question.lua, _unmount): :q, :close, :tabclose, :Leet exit, the menu's Exit,
+-- :Leet lang (the old language's buffer). Not written: after :q! (Neovim discards the edits and fires no
+-- BufHidden), after a "No" to close's question (Neovim marks the buffer unmodified first), a solution file shown
+-- only outside LeetCode's tabs, and while Neovim quits: Neovim's own checks decide then (it fires no BufHidden as
+-- it quits; the check is for a window some VimLeavePre handler closes). :bdelete! writes too: the autocommand
+-- cannot see the "!". The write runs no autocommands, so no format-on-save or other write hook runs on a buffer
+-- about to go. Consequences:
+--   - <Leader>LR (reset) or <Leader>LH (the last submission) followed by closing the problem writes the replaced
+--     code, as any edit would be.
+--   - Neovim's usual questions before a write still come: for a file another Neovim changed meanwhile (W12), and
+--     for a read-only file.
+--   - 'undofile' is on (AstroNvim), and the write keeps the undo file: reopening the problem, `u` goes back
+--     through the edits before the close, a reset among them.
+local buffers = require "user.leetcode.buffers"
+local plugin = require "user.leetcode.plugin"
+
+local M = {}
+
+local augroup -- from on_enter to on_leave
+
+-- Writes `buf` when it is a modified solution, before leetcode.nvim deletes it.
+local function save(buf)
+  if vim.v.exiting ~= vim.NIL or not vim.bo[buf].modified or buffers.kind(buf) ~= "solution" then return end
+  local written, err = pcall(vim.api.nvim_buf_call, buf, function() vim.cmd "silent noautocmd update" end)
+  if written then return end
+  local what_now = plugin.is_problem_buffer(buf)
+      and "as its window closed: %s. leetcode.nvim deletes the buffer now, so these edits are lost."
+    or "as it was hidden: %s. Its edits stay in the buffer, unsaved."
+  vim.notify(
+    ("LeetCode: could not save %s " .. what_now):format(vim.api.nvim_buf_get_name(buf), err),
+    vim.log.levels.ERROR
+  )
+end
+
+--- leetcode.nvim's `enter` hook: from now on a modified solution is written when its window closes.
+function M.on_enter()
+  augroup = vim.api.nvim_create_augroup("user_leetcode_solutions", { clear = true })
+  vim.api.nvim_create_autocmd("BufHidden", { group = augroup, callback = function(ev) save(ev.buf) end })
+end
+
+--- leetcode.nvim's `leave` hook, after the plugin has closed the problems (and so their solutions were written).
+function M.on_leave()
+  if augroup then vim.api.nvim_del_augroup_by_id(augroup) end
+  augroup = nil
+end
+
+--- Closes the problem whose solution is `buf`, from any tab, asking first whether to save its edits (Cancel keeps
+--- it open). The one way to close a problem.
+---@param buf integer
+function M.close(buf)
+  if buffers.kind(buf) ~= "solution" then
+    error(("LeetCode: buffer %d is no open problem's solution"):format(buf), 2)
+  end
+  -- (Neovim closes the solution's window, wherever it is; leetcode.nvim then closes the rest of the problem)
+  local deleted, err = pcall(vim.cmd.bdelete, { args = { buf }, mods = { confirm = true } })
+  -- Cancel to the question keeps the buffer modified (as does a save that failed, which Neovim reports), and
+  -- :bdelete then fails with E516: the problem stays open, as asked.
+  local kept = not deleted
+    and tostring(err):find("E516:", 1, true)
+    and vim.api.nvim_buf_is_loaded(buf)
+    and vim.bo[buf].modified
+  if not deleted and not kept then error(err, 0) end
+end
+
+--- Resets the code of the current tab's problem to LeetCode's template, after a question (undo: `u`).
+function M.reset()
+  vim.ui.select({ "No", "Yes" }, { prompt = "Reset the code to LeetCode's template?" }, function(answer)
+    if answer == "Yes" then vim.cmd "Leet reset" end
+  end)
+end
+
+return M

@@ -1,5 +1,6 @@
 -- LeetCode inside the whole configuration: the sign-in from the browser's cookies (lua/user/leetcode/,
--- lua/plugins/leetcode.lua) and the dashboard's entry for :Leet (lua/plugins/snacks.lua).
+-- lua/plugins/leetcode.lua), the guards on leetcode.nvim's requests (plugin.guard_requests, errors.lua) and the
+-- dashboard's entry for :Leet (lua/plugins/snacks.lua).
 --   tests/run.sh leetcode
 -- prints "ok: N checks", or what failed and exits with 1. It needs the sqlite3 program. Run it after changing
 -- those files, after an update of sqlite3, and before you keep an update of leetcode.nvim in lazy-lock.json:
@@ -7,9 +8,16 @@
 -- What it covers, by section: the reader (a private copy of a cookie database that a running browser holds
 -- locked, with the newest rows only in its write-ahead log; profiles; schema; sqlite3's failures; cleanup), the
 -- choice of a session (pure), the plugin's parts (the button, :Leet cookie browser, the cookie file and its
--- mode, the check with LeetCode, the menu), the flow (every answer the user can get), and the dashboard entry.
+-- mode, the check with LeetCode, the menu), the flow (every answer the user can get), the requests (W1 the text of
+-- every refusal, S1 found quickly, W2 the guards still hold after :Leet exit and :Leet, W3 a submission is sent once,
+-- W4 a request that fails before an answer reaches its caller, W5 in verify, W6 the guards are installed once, S5
+-- before anything else in the plugin's config), and the dashboard entry. That the first :Leet installs them is
+-- tests/leetcode_exit.lua's check: here an earlier :Leet has.
+-- Left to check by hand: with the network off, :Leet run says "Could not reach LeetCode", and with it back the
+-- next run goes out (no "Runner is busy").
 -- Nothing here reaches the network, starts a browser or reads a real profile: LeetCode is a stand-in for
--- plenary.curl, the browser a stand-in for vim.ui.open, and the profiles are fixtures in a home of their own.
+-- plenary.curl (tests/leetcode_stub.lua), the browser a stand-in for vim.ui.open, and the profiles are fixtures in
+-- a home of their own.
 -- Left to check by hand, with the real LibreWolf:
 -- - H1. Signed in to LeetCode in a normal tab: :Leet, then b. Signed in within about a second; the message names
 --   your account and the profile. `stat -c %a ~/.cache/nvim/leetcode/cookie` prints 600. Run a problem.
@@ -25,35 +33,14 @@
 --   one and the menu comes back; with LeetCode signed out in LibreWolf as well, it shows the sign-in page and
 --   opens the login page.
 
-local harness = dofile(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)) .. "/harness.lua")
+local here = vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))
+local harness = dofile(here .. "/harness.lua")
 harness.whole_config()
 local ok = harness.ok
 local uv = vim.uv
-
--- This test writes, narrows and deletes leetcode.nvim's cookie file in Neovim's cache directory. tests/run.sh
--- gives it cache and data directories of its own, <a new temporary directory>/leetcode/{cache,data}; with any
--- others the file may be the user's real session, so the test stops before it writes anything.
-local function in_scratch_directories()
-  local cache_home, data_home = vim.env.XDG_CACHE_HOME, vim.env.XDG_DATA_HOME
-  if not (cache_home and data_home) then return false end
-  local scratch = vim.fs.dirname(cache_home)
-  local real_scratch, temp = uv.fs_realpath(scratch), uv.fs_realpath(uv.os_tmpdir())
-  return vim.fs.basename(scratch) == "leetcode"
-    and vim.fs.basename(cache_home) == "cache"
-    and data_home == scratch .. "/data"
-    and vim.fn.stdpath "cache" == cache_home .. "/nvim"
-    and vim.fn.stdpath "data" == data_home .. "/nvim"
-    and real_scratch ~= nil
-    and temp ~= nil
-    and vim.startswith(real_scratch, temp .. "/")
-end
-if not in_scratch_directories() then
-  io.stderr:write(
-    "tests/leetcode.lua replaces and deletes the LeetCode cookie in Neovim's cache directory: run it as\n"
-      .. "  tests/run.sh leetcode\nwhich gives it a cache directory of its own\n"
-  )
-  vim.cmd "cq"
-end
+local stub = dofile(here .. "/leetcode_stub.lua")
+-- (this test writes, narrows and deletes leetcode.nvim's cookie file in Neovim's cache directory)
+stub.refuse_outside_run_sh "leetcode"
 
 local base = assert(uv.fs_realpath(assert(uv.fs_mkdtemp(uv.os_tmpdir() .. "/leetcode-test.XXXXXX"))))
 local temp_root = vim.fs.dirname(vim.fn.tempname())
@@ -69,7 +56,7 @@ local DAY_MS = 86400000
 -- selene: allow(bad_string_escape)
 local WEB_ICON = "\u{F059F}" -- nf-md-web
 
-local function has(text, piece) return type(text) == "string" and text:find(piece, 1, true) ~= nil end
+local has = stub.has
 local function wait_for(what, cond, ms) assert(vim.wait(ms or 5000, cond, 10), "timed out waiting for " .. what) end
 local function write(path, lines)
   vim.fn.mkdir(vim.fs.dirname(path), "p")
@@ -85,19 +72,8 @@ local function sqlite(db, sql)
   return result
 end
 
--- Every value a fixture cookie has: none may reach a command line or a notification.
-local secrets = {}
-local function secret(value)
-  secrets[#secrets + 1] = value
-  return value
-end
-local function leaked(texts)
-  for _, text in ipairs(texts) do
-    for _, value in ipairs(secrets) do
-      if has(text, value) then return ("%q holds %q"):format(text, value) end
-    end
-  end
-end
+-- Every value a fixture cookie has is a secret: none may reach a command line or a notification.
+local secret, leaked = stub.secret, stub.leaked
 
 ------------------------------------------------------------------------------------------------ recorders
 
@@ -502,63 +478,12 @@ local run, err = xpcall(function()
   ok("session.login_url", session.login_url "com" == "https://leetcode.com/accounts/login/")
 
   ----------------------------------------------------------------------------------------------- plugin
-  -- LeetCode: every request leetcode.nvim makes goes through plenary.curl's table, and none leaves Neovim.
-  local OK_BODY = [[{"data":{"userStatus":{"id":1,"name":"stand-in","username":"stand-in","is_signed_in":true,]]
-    .. [["is_premium":false,"is_verified":true,"session_id":1}}}]]
-  local REFUSED_BODY = [[{"data":{"userStatus":{"id":null,"is_signed_in":false,"is_premium":false,]]
-    .. [["is_verified":false,"session_id":null}}}]]
-  local NAMELESS_BODY = [[{"data":{"userStatus":{"id":1,"is_signed_in":true,"is_premium":false,]]
-    .. [["is_verified":true,"session_id":1}}}]]
-  local answers = {
-    ok = { exit = 0, status = 200, body = OK_BODY },
-    refused = { exit = 0, status = 200, body = REFUSED_BODY },
-    ["403"] = { exit = 0, status = 403, body = [[{"error":"x"}]] },
-    nameless = { exit = 0, status = 200, body = NAMELESS_BODY },
-  }
-  -- What the check of a session gets: one of `answers`, "silent" (never an answer), "held" (an answer the test
-  -- gives later, through `held`) or "raise" (plenary's error on a failed start, which quotes the Cookie header).
-  local leetcode_says = "ok"
-  local held
-  local requests = {}
-  local function auth_requests()
-    return vim.tbl_filter(function(r) return r.auth end, requests)
-  end
-  local curl = require "plenary.curl"
-  for _, method in ipairs { "get", "post", "put", "patch", "delete", "head", "request" } do
-    curl[method] = function(url, opts)
-      if type(url) == "table" then
-        opts, url = url, url.url
-      end
-      opts = opts or {}
-      local auth = has(opts.body, "globalData")
-      requests[#requests + 1] = { url = url, auth = auth, cookie = (opts.headers or {}).Cookie }
-      local out = { exit = 0, status = 400, body = [[{"error":"stand-in"}]] }
-      if auth then
-        if leetcode_says == "silent" then return {} end
-        if leetcode_says == "held" then
-          held = function(says) opts.callback(answers[says]) end
-          return {}
-        end
-        if leetcode_says == "raise" then error("Failed to spawn process: " .. vim.inspect(opts.headers)) end
-        out = assert(answers[leetcode_says], leetcode_says)
-      end
-      if not opts.callback then return out end
-      opts.callback(out)
-      return {}
-    end
-  end
-  -- and should a request get past that, plenary.job starts no curl
-  local curl_jobs = {}
-  local Job = require "plenary.job"
-  local job_new = Job.new
-  ---@diagnostic disable-next-line: duplicate-set-field
-  Job.new = function(self, opts)
-    if type(opts) == "table" and opts.command == "curl" then
-      curl_jobs[#curl_jobs + 1] = opts
-      error("a test starts no curl", 0)
-    end
-    return job_new(self, opts)
-  end
+  -- LeetCode: every request leetcode.nvim makes goes through plenary.curl's table, and none leaves Neovim. What
+  -- the check of a session gets is `lc.says.auth`: a named answer, "silent" (never an answer), "held" (an answer
+  -- the test gives later, through `lc.release`) or "raise" (plenary's error on a failed start, which quotes the
+  -- Cookie header).
+  local lc = stub.install()
+  local function auth_requests() return lc.of "auth" end
 
   -- non-standalone, as from a session with a file open: a listed buffer that is not the current one
   vim.cmd.badd(base .. "/a.txt")
@@ -627,7 +552,7 @@ local run, err = xpcall(function()
   -- A second :Leet, with a cookie file that a paste made (0644) and that LeetCode does not take.
   write(cache, { ("csrftoken=%s; LEETCODE_SESSION=%s"):format(secret "csrf-pasted", secret "sess-pasted") })
   vim.fn.setfperm(cache, "rw-r--r--")
-  leetcode_says = "403"
+  lc.says.auth = "403"
   vim.cmd "Leet exit"
   wait_for("the menu to close", function() return not vim.api.nvim_buf_is_valid(menu().bufnr) end)
   tabs = #vim.api.nvim_list_tabpages()
@@ -684,27 +609,38 @@ local run, err = xpcall(function()
   ok("protect_cookie_file() makes it 0600", mode_of(cache) == "600", mode_of(cache))
 
   --- verify(), and its answer
+  local errors = require "user.leetcode.errors"
   local function verify(says, timeout)
-    leetcode_says = says
+    lc.says.auth = says
     local got = {}
     plugin.verify(timeout or 1000, function(...) got[#got + 1] = { n = select("#", ...), ... } end)
-    wait_for("verify " .. says, function() return #got > 0 end, 3000)
+    local name = "verify " .. vim.inspect(says)
+    wait_for(name, function() return #got > 0 end, 3000)
     vim.wait(50)
-    ok("verify " .. says .. ": one answer", #got == 1, #got)
+    ok(name .. ": one answer", #got == 1, #got)
     return unpack(got[1], 1, got[1].n)
   end
-  local answer, reason, status = verify "403"
+  local answer, reason, status = verify { status = 403, body = vim.json.encode { error = stub.MARK } }
   ok(
-    "verify: a 403 failed, with its status and without LeetCode's words",
-    answer == "failed" and reason == nil and status == 403,
+    "verify: a 403 failed, with its status and a fixed reason, without LeetCode's words",
+    answer == "failed"
+      and has(reason, "LeetCode or Cloudflare refused the request (HTTP 403)")
+      and not has(reason, stub.MARK)
+      and status == 403,
     vim.inspect { answer, reason, status }
   )
   ok("verify: a failure keeps the file", uv.fs_stat(cache) ~= nil)
   answer, reason = verify "raise"
   ok(
-    "verify: plenary's error is a fixed reason",
-    answer == "failed" and reason == "leetcode.nvim could not start its request",
+    "W5 verify: plenary's error on a failed start is a fixed reason",
+    answer == "failed" and reason == errors.START_FAILED,
     vim.inspect { answer, reason }
+  )
+  answer, reason, status = verify { fail = 7 }
+  ok(
+    "W5 verify: a curl failure fails at once with curl's reason, not by the timeout",
+    answer == "failed" and reason == errors.curl_failure(7) and status == nil,
+    vim.inspect { answer, reason, status }
   )
   answer = verify("silent", 300)
   ok("verify: no answer is a timeout", answer == "timeout", answer)
@@ -753,7 +689,7 @@ local run, err = xpcall(function()
   local function case(says)
     if plugin.signed_in() then cmd.sign_out() end
     cmd.delete_cookie()
-    leetcode_says = says or "ok"
+    lc.says.auth = says or "ok"
     vim.wait(1100)
     mark, opened_mark, auth_mark, read_mark = #notes, #opened, #auth_requests(), reads()
   end
@@ -867,7 +803,7 @@ local run, err = xpcall(function()
   ok("flow: refused opens the login page", vim.deep_equal(new_opened(), { LOGIN }))
   vim.wait(1500)
   ok("flow: a refused session is not checked again", #new_auth() == 1, #new_auth())
-  leetcode_says = "ok"
+  lc.says.auth = "ok"
   expected = browser_has()
   wait_said("Signed in to LeetCode", INFO)
   ok(
@@ -911,7 +847,7 @@ local run, err = xpcall(function()
   -- 8b. LeetCode fails, quoting part of the session in its answer
   case "quoting"
   local part = browser_has():match("LEETCODE_SESSION=(.*)"):sub(2)
-  answers.quoting = { exit = 0, status = 400, body = vim.json.encode { error = "server says " .. part } }
+  lc.answers.quoting = { status = 400, body = vim.json.encode { error = "server says " .. part } }
   press_b()
   msg = wait_said("LeetCode could not check the session", ERROR)
   ok(
@@ -929,7 +865,7 @@ local run, err = xpcall(function()
   wait_said("still checking", INFO)
   msg = wait_said("did not answer within 1.5 s", ERROR)
   ok("flow: no answer warns that a late one still counts", has(msg, "Should it answer later"), msg)
-  leetcode_says = "ok"
+  lc.says.auth = "ok"
   press_b()
   wait_said("Signed in to LeetCode", INFO)
   ok("flow: after no answer, b starts afresh", plugin.signed_in() and #new_auth() == 2)
@@ -981,7 +917,7 @@ local run, err = xpcall(function()
   ok("flow: :Leet cookie browser takes a new session while signed in", new_auth()[1].cookie == expected)
   vim.wait(1100)
   mark, opened_mark = #notes, #opened
-  leetcode_says = "refused"
+  lc.says.auth = "refused"
   browser_has()
   vim.cmd "Leet cookie browser"
   msg = wait_said("LeetCode refused the session", INFO)
@@ -1045,7 +981,7 @@ local run, err = xpcall(function()
   press_b()
   wait_for("the check", function() return #new_auth() == 1 end)
   vim.fn.writefile({ ("csrftoken=%s; LEETCODE_SESSION=%s"):format(secret "c-paste-2", secret "s-paste-2") }, cache)
-  held "ok"
+  lc.release "ok"
   msg = wait_said("was not used", WARN)
   ok("flow: a cookie replaced during the check is not announced", #said() == 1, vim.inspect(said()))
 
@@ -1094,7 +1030,280 @@ local run, err = xpcall(function()
   )
 
   ok("flow: no bad hook", #bad_hooks() == expected_bad_hooks, vim.inspect(bad_hooks()))
-  ok("no curl was started", #curl_jobs == 0)
+
+  --------------------------------------------------------------------------------------------- requests
+  -- The request guards (plugin.guard_requests), through leetcode.nvim's own request functions. Each answer the
+  -- stand-in gives here carries stub.MARK where LeetCode or curl could put something private.
+  local api_utils = require "leetcode.api.utils"
+  local urls = require "leetcode.api.urls"
+  local interpreter = require "leetcode.api.interpreter"
+  local MARK = stub.MARK
+  local WEBSITE = "submit on the website: <Leader>Ly copies the code, <Leader>Lo opens the problem."
+  local ENDPOINT = "/stand-in/"
+  write(cache, { ("csrftoken=%s; LEETCODE_SESSION=%s"):format(secret "csrf-requests", secret "sess-requests") })
+
+  --- A request `start(callback)` makes, answered `says` for its kind; its one answer.
+  local function ask(name, kind, says, start)
+    lc.says[kind] = says
+    local got = {}
+    start(function(...) got[#got + 1] = { ... } end)
+    wait_for(name, function() return #got > 0 end)
+    vim.wait(50)
+    ok(name .. ": one answer", #got == 1, #got)
+    return got[1][1], got[1][2]
+  end
+  local function get(name, says)
+    return ask(name, ENDPOINT, says, function(callback) api_utils.get(ENDPOINT, { callback = callback }) end)
+  end
+  local function submit(name, says)
+    return ask(
+      name,
+      "submit",
+      says,
+      function(callback) interpreter.fetch(urls.submit:format "two-sum", { body = "{}", callback = callback }) end
+    )
+  end
+  local function count(text, piece) return select(2, text:gsub(vim.pesc(piece), "")) end
+
+  -- W1: every refusal gets its fixed text
+  local W1 = {
+    { "401", { status = 401, body = MARK }, { "LeetCode did not accept the session (HTTP 401). Sign in again" } },
+    {
+      "a Cloudflare challenge, by its header",
+      { status = 403, headers = { "Set-Cookie: x=" .. MARK, "CF-Mitigated: challenge" }, body = MARK },
+      { "Cloudflare asked for a browser check (HTTP 403)", WEBSITE },
+    },
+    {
+      "a Cloudflare challenge, by its page",
+      { status = 403, body = "<title>Just a moment...</title>" .. MARK },
+      { "Cloudflare asked for a browser check (HTTP 403)", WEBSITE },
+    },
+    {
+      "a Cloudflare block",
+      { status = 403, body = "<h1>Sorry, you have been blocked</h1>" .. MARK },
+      { "Cloudflare blocked the request (HTTP 403)", WEBSITE },
+    },
+    {
+      "a refused CSRF token",
+      { status = 403, body = "<h1>CSRF verification failed.</h1>" .. MARK },
+      { "LeetCode refused the request's CSRF token (HTTP 403). Sign in again" },
+    },
+    { "499", { status = 499, body = MARK }, { "LeetCode refused the request's CSRF token (HTTP 499)" } },
+    {
+      "another 403",
+      { status = 403, body = vim.json.encode { error = MARK } },
+      { "LeetCode or Cloudflare refused the request (HTTP 403). If signing in again", WEBSITE },
+    },
+    { "429", { status = 429, body = MARK }, { "LeetCode asks to slow down (HTTP 429)" } },
+    { "502", { status = 502, body = MARK }, { "LeetCode had a server error (HTTP 502). Try again later." } },
+    {
+      "404",
+      { status = 404, body = vim.json.encode { error = MARK } },
+      { "LeetCode refused the request (HTTP 404)." },
+    },
+    {
+      "a success that is no JSON",
+      { status = 200, body = "<html>" .. MARK },
+      { "LeetCode's answer was not what leetcode.nvim expects (HTTP 200)", "<Leader>Lo opens the problem" },
+    },
+  }
+  for _, w1 in ipairs(W1) do
+    local name, says, pieces = unpack(w1)
+    local _, request_err = get("W1 " .. name, says)
+    local text = request_err and request_err.msg
+    ok(
+      ("W1 %s: a fixed text, without LeetCode's words (else leetcode.nvim changed: utils.handle_res is not called through its table)"):format(
+        name
+      ),
+      vim.iter(pieces):all(function(piece) return has(text, piece) end) and not has(text, MARK),
+      text
+    )
+  end
+
+  -- S1: classifying is quick on a header line of 100 KB of spaces (plenary calls back inside a libuv callback,
+  -- which would hold up Neovim), and searches only the start of a body for markers
+  local website = { copy = "<Leader>Ly", open = "<Leader>Lo" }
+  local spaces = (" "):rep(100000)
+  for _, s1 in ipairs {
+    { "a challenge header with 100 KB of spaces after it", "CF-Mitigated: challenge" .. spaces, true },
+    { "a header value with 100 KB of spaces inside", "CF-Mitigated: challenge" .. spaces .. "x", false },
+  } do
+    local name, line, challenge = unpack(s1)
+    local classify_start = uv.hrtime()
+    local text = errors.classify(403, { line }, "", website)
+    local ms = (uv.hrtime() - classify_start) / 1e6
+    ok(("S1 %s: classified in under 100 ms"):format(name), ms < 100, ms)
+    ok(
+      ("S1 %s: %s"):format(name, challenge and "a challenge" or "no challenge"),
+      has(text, "Cloudflare asked for a browser check") == challenge,
+      text
+    )
+  end
+  local far = errors.classify(403, {}, ("x"):rep(1000000) .. "you have been blocked", website)
+  ok(
+    "S1 a marker a megabyte into a body is not searched for",
+    has(far, "LeetCode or Cloudflare refused the request (HTTP 403)"),
+    far
+  )
+
+  -- W3: a submission is sent once
+  local submits = #lc.of "submit"
+  local _, request_err = submit("W3 submit, 500", { status = 500, body = MARK })
+  vim.wait(200)
+  ok(
+    "W3 a submission that met a server error is sent once (else leetcode.nvim changed: utils.curl is not called through its table)",
+    #lc.of "submit" == submits + 1,
+    #lc.of "submit" - submits
+  )
+  local submit_500 = request_err and request_err.msg
+  ok(
+    "W3 and its text says it may have been recorded",
+    has(submit_500, "LeetCode had a server error (HTTP 500)") and vim.endswith(submit_500, errors.MAYBE_RECORDED),
+    submit_500
+  )
+  local runs = #lc.of "interpret"
+  _, request_err = ask(
+    "W3 run, 500",
+    "interpret",
+    { status = 500, body = MARK },
+    function(callback) interpreter.fetch(urls.interpret:format "two-sum", { body = "{}", callback = callback }) end
+  )
+  ok("W3 a run that met a server error is retried, as leetcode.nvim does", #lc.of "interpret" == runs + 6)
+  ok("W3 and its text has no note", not has(request_err.msg, errors.MAYBE_RECORDED), request_err.msg)
+  _, request_err = submit("W3 submit, curl 28", { fail = 28 })
+  ok(
+    "W3 a submission whose answer did not come in time may have been recorded",
+    request_err.msg == errors.curl_failure(28) .. errors.MAYBE_RECORDED,
+    request_err.msg
+  )
+  _, request_err = submit("W3 submit, curl 6", { fail = 6 })
+  ok("W3 one that never left has no note", request_err.msg == errors.curl_failure(6), request_err.msg)
+  _, request_err = submit("W3 submit, failed start", "raise")
+  ok("W3 nor one that never started", request_err.msg == errors.START_FAILED, request_err.msg)
+  -- S4: the guards know a submission by the fixed parts of its endpoint, whatever the slug holds
+  local odd_endpoint = urls.submit:format "two/sum"
+  submits = #lc.of "submit"
+  ask(
+    "S4 submit with a / in the slug, 500",
+    "submit",
+    { status = 500, body = MARK },
+    function(callback) interpreter.fetch(odd_endpoint, { body = "{}", callback = callback }) end
+  )
+  vim.wait(200)
+  local odd = lc.of("submit")[submits + 1]
+  ok(
+    "S4 a submission whose slug holds a / is sent once, with curl's time limit",
+    #lc.of "submit" == submits + 1 and odd.endpoint == odd_endpoint and vim.tbl_contains(odd.raw or {}, "--max-time"),
+    vim.inspect(
+      vim.tbl_map(function(req) return { req.endpoint, req.raw } end, vim.list_slice(lc.of "submit", submits + 1))
+    )
+  )
+
+  -- W4: a request that fails before LeetCode answers reaches its caller
+  _, request_err = get("W4 a curl failure", { fail = 56 })
+  ok(
+    "W4 a curl failure reaches the caller, with curl's text",
+    request_err.code == 56 and request_err.msg == errors.curl_failure(56),
+    vim.inspect(request_err)
+  )
+  ok("W4 curl's text names the failure", has(errors.curl_failure(56), "the connection broke off"))
+  _, request_err = get("W4 a failed start", "raise")
+  ok(
+    "W4 a failed start reaches the caller, with a fixed text",
+    request_err.code == errors.START_FAILED_CODE and request_err.msg == errors.START_FAILED,
+    vim.inspect(request_err)
+  )
+  local function get_now(says)
+    lc.says[ENDPOINT] = says
+    local ran, res, now_err = pcall(api_utils.get, ENDPOINT)
+    return ran, res, now_err
+  end
+  for _, sync_case in ipairs {
+    { "a failed start", "raise", errors.REQUEST_FAILED },
+    { "plenary's time limit, which quotes the Cookie", "timeout", errors.REQUEST_FAILED },
+    { "a curl failure", { fail = 7 }, errors.curl_failure(7) },
+    {
+      "a success that is no JSON",
+      { status = 200, body = "<html>" .. MARK },
+      errors.unreadable(200, website),
+    },
+    -- (leetcode.nvim retries it and then returns nothing)
+    { "a server error", { status = 500, body = MARK }, errors.SERVER_ERROR },
+  } do
+    local name, says, text = unpack(sync_case)
+    local ran, res, now_err = get_now(says)
+    ok(
+      ("W4 without a callback, %s: nothing raised, its fixed text"):format(name),
+      ran and res == nil and now_err and now_err.msg == text,
+      vim.inspect { ran, res, now_err }
+    )
+  end
+  local ran, res, now_err = get_now { status = 200, body = [[{"data":1}]] }
+  ok("W4 without a callback, an answer still arrives", ran and res and res.data == 1 and now_err == nil)
+  interpreter.check("x1", function() end)
+  wait_for("the check", function() return #lc.of "check" > 0 end)
+  local function limited(req)
+    return table.concat(req.raw or {}, " "):find("--max-time " .. plugin.REQUEST_MAX_S, 1, true) ~= nil
+  end
+  local judged = vim.list_extend(vim.list_extend(lc.of "submit", lc.of "interpret"), lc.of "check")
+  ok(
+    "W4 runs, submissions and checks have curl's time limit",
+    #judged > 0 and vim.iter(judged):all(limited),
+    vim.inspect(vim.tbl_map(function(req) return req.raw end, judged))
+  )
+  ok(
+    "W4 once, also when retried",
+    vim.iter(judged):all(function(req) return count(table.concat(req.raw, " "), "--max-time") == 1 end)
+  )
+  ok("W4 other requests have none", not vim.iter(vim.list_extend(lc.of(ENDPOINT), lc.of "auth")):any(limited))
+
+  -- W2 and W6: the guards still hold after a new start, installed once
+  local guarded_curl = api_utils.curl
+  write(cache, { ("csrftoken=%s; LEETCODE_SESSION=%s"):format(secret "csrf-start", secret "sess-start") })
+  lc.says.auth = "raise"
+  vim.cmd "Leet exit"
+  wait_for("the menu to close", function() return not vim.api.nvim_buf_is_valid(menu().bufnr) end)
+  local restarted, start_err = pcall(vim.cmd, "Leet")
+  ok("W2 after :Leet exit and :Leet, the menu's first request failing to start raises nothing", restarted, start_err)
+  local function told(text)
+    return vim.iter(notes):any(function(note) return note.msg == text end)
+  end
+  vim.wait(3000, function() return told(errors.START_FAILED) end, 10)
+  ok("W2 and the menu tells it with a fixed text", told(errors.START_FAILED), vim.inspect(notes[#notes]))
+  ok("W6 after :Leet exit and :Leet, utils.curl is guarded once", api_utils.curl == guarded_curl)
+  _, request_err = submit("W6 submit, 500", { status = 500, body = MARK })
+  ok("W6 the text is the same", request_err.msg == submit_500, request_err.msg)
+  ok(
+    "W6 its note comes once",
+    count(request_err.msg, errors.MAYBE_RECORDED) == 1 and count(request_err.msg, "server error") == 1
+  )
+  lc.says.auth = "ok"
+
+  -- S5: the plugin's config installs the guards before anything that may raise after an update of the plugin
+  local spec = require("lazy.core.config").plugins["leetcode.nvim"]
+  local calls = {}
+  local real_guard, real_standalone, real_leetcode =
+    plugin.guard_requests, plugin.never_standalone, package.loaded.leetcode
+  plugin.guard_requests = function() calls[#calls + 1] = "guard_requests" end
+  plugin.never_standalone = function() calls[#calls + 1] = "never_standalone" end
+  package.loaded.leetcode = {
+    setup = function()
+      calls[#calls + 1] = "setup"
+      error("stand-in: leetcode.nvim changed", 0)
+    end,
+  }
+  local configured = pcall(spec.config, spec, {})
+  plugin.guard_requests, plugin.never_standalone, package.loaded.leetcode = real_guard, real_standalone, real_leetcode
+  ok(
+    "S5 the plugin's config guards the requests first, so a raise after that leaves them guarded",
+    not configured and vim.deep_equal(calls, { "guard_requests", "setup" }),
+    vim.inspect(calls)
+  )
+
+  ok("no message holds a secret", not leaked { stub.messages() }, leaked { stub.messages() })
+
+  ok("no curl was started", #lc.curl_jobs == 0)
+  ok("nothing raised as LeetCode answered", #lc.callback_errors == 0, table.concat(lc.callback_errors, "\n"))
 
   -------------------------------------------------------------------------------------------- dashboard
   ok(":Leet is a command", vim.fn.exists ":Leet" == 2)

@@ -185,10 +185,9 @@ local function no_verdict(answer, reason, status)
       duration(M._timing.check_ms)
     )
   end
-  return ("LeetCode could not check the session%s%s."):format(
-    reason and (": " .. reason) or "",
-    status and (" (HTTP %d)"):format(status) or ""
-  )
+  -- (a reason is one of lua/user/leetcode/errors.lua's sentences, which name the status themselves)
+  if reason then return ("LeetCode could not check the session: %s"):format(reason) end
+  return ("LeetCode could not check the session%s."):format(status and (" (HTTP %d)"):format(status) or "")
 end
 
 local function check(attempt, found)

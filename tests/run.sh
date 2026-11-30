@@ -10,7 +10,9 @@ set -u
 # Tests of single modules, in a Neovim that loads no configuration.
 clean_tests=(ai_sandbox ai_sandbox_parts ai_provider claude_code)
 # Tests inside the whole configuration. They call `whole_config()` of tests/harness.lua.
-config_tests=(ai_sandbox_chat autopairs comment_keys dap_view git_commit git_keys git jupyter leetcode markdown_preview multicursor neotest_keys signature_help tree_keys)
+config_tests=(ai_sandbox_chat autopairs comment_keys dap_view git_commit git_keys git jupyter leetcode leetcode_exit leetcode_problem leetcode_python markdown_preview multicursor neotest_keys signature_help tree_keys)
+# Files the tests load, which are no tests.
+helpers=(harness leetcode_stub)
 seconds_per_test=300
 
 # What the configuration loads from the user's data directory: lazy.nvim's plugins, Mason's tools, the
@@ -38,7 +40,7 @@ cd "$repo" || die "cannot enter $repo"
 
 for file in tests/*.lua; do
   name="$(basename "$file" .lua)"
-  [ "$name" = harness ] || is_in "$name" "${clean_tests[@]}" "${config_tests[@]}" ||
+  is_in "$name" "${helpers[@]}" "${clean_tests[@]}" "${config_tests[@]}" ||
     die "$file is in neither list of tests in tests/run.sh, so nothing would run it"
 done
 

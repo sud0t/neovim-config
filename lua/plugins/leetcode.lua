@@ -2,25 +2,93 @@
 -- Its sign-in page has a button "Sign in (By Browser)" (b), and :Leet cookie browser does the same: either takes
 -- the LeetCode session from LibreWolf's or Firefox's cookies, opening the login page when there is none
 -- (lua/user/leetcode/). Nothing reads the browser unless asked. At each :Leet the plugin's cookie file is made
--- 0600. The hooks below use parts of the plugin that are not its API: run tests/run.sh leetcode before keeping
--- an update of the plugin.
+-- 0600. Python 3 is the language of new solutions, without an import block (the language tools learn LeetCode's
+-- predefined names otherwise), a reopened accepted problem keeps your code, the description reads like the
+-- website's, nothing is saved in AstroNvim's sessions while LeetCode runs, and :Leet exit returns to the tab :Leet
+-- was run from, or to the dashboard, instead of quitting Neovim. In LeetCode's buffers <Leader>L holds its
+-- actions and the keys of no use there are hidden; a solution is saved as its window closes. A failed request
+-- gets an honest text that holds nothing LeetCode sent, never leaves the runner busy, and a submission is never
+-- sent twice. The hooks below use parts of the plugin that are not its API: run tests/run.sh leetcode
+-- leetcode_problem leetcode_exit leetcode_python before keeping an update of the plugin.
+
+-- The config's parts that follow LeetCode, each a module with on_enter (after :Leet has started) and on_leave
+-- (at :Leet exit, after the plugin has closed the problems). Leaving runs them in reverse. A new feature adds its
+-- module here.
+local PARTS =
+  { "user.leetcode", "user.leetcode.python", "user.leetcode.keys", "user.leetcode.solutions", "user.leetcode.exit" }
+
+-- One hook per part: lists, not one function, so that the plugin runs each under its own pcall
+-- (lua/leetcode/utils.lua, exec_hooks) and a part that fails does not stop the others.
+local function each(event, names)
+  return vim.tbl_map(function(name)
+    return function() require(name)[event]() end
+  end, names)
+end
+
+-- The description and the plugin's other text, closer to the website: body text in the window's own colour (the
+-- plugin's default is Conceal's grey), superscripts too, and "Example 1:", "Constraints:", "Input:" and
+-- "Follow-up:" bold instead of coloured. Static values, so the plugin's own ColorScheme handler keeps them right;
+-- bold and italic text get Normal's colour from the plugin.
+local THEME = {
+  normal = {},
+  su = {},
+  example = { bold = true },
+  constraints = { bold = true },
+  header = { bold = true },
+  followup = { bold = true },
+  -- inline code on a faint box, as on the website: colorschemes give ColorColumn a background. (In astrotheme it
+  -- is CursorLine's, so the box would vanish on the cursor's line, but the description window has no cursorline.)
+  code = { link = "ColorColumn" },
+}
 
 ---@type LazySpec
 return {
-  "kawre/leetcode.nvim",
-  cmd = "Leet",
-  dependencies = {
-    "nvim-lua/plenary.nvim",
-    "MunifTanjim/nui.nvim",
-    "folke/snacks.nvim",
-  },
-  opts = {
-    picker = { provider = "snacks-picker" },
-    -- without this, :Leet only works in an empty session started as `nvim leetcode.nvim`
-    plugins = { non_standalone = true },
-    hooks = {
-      enter = function() require("user.leetcode").on_enter() end,
-      leave = function() require("user.leetcode").on_leave() end,
+  {
+    "kawre/leetcode.nvim",
+    cmd = "Leet",
+    dependencies = {
+      "nvim-lua/plenary.nvim",
+      "MunifTanjim/nui.nvim",
+      "folke/snacks.nvim",
     },
+    opts = function()
+      return {
+        lang = "python3",
+        storage = { home = require("user.leetcode.buffers").home() },
+        -- reopening an accepted problem keeps your code, as the website does
+        editor = { reset_previous_code = false },
+        -- no import block in new Python 3 solutions: lua/user/leetcode/python.lua tells the language tools about
+        -- LeetCode's predefined names instead
+        injector = { python3 = { imports = {} } },
+        theme = THEME,
+        picker = { provider = "snacks-picker" },
+        -- without this, :Leet only works in an empty session started as `nvim leetcode.nvim`
+        plugins = { non_standalone = true },
+        hooks = {
+          enter = each("on_enter", PARTS),
+          leave = each("on_leave", vim.iter(PARTS):rev():totable()),
+          -- one function, not a list: the plugin appends its own hooks for this event to a list it is given, at
+          -- every call (lua/leetcode/utils.lua, get_hooks)
+          question_enter = function() require("user.leetcode.keys").on_problem_open() end,
+        },
+      }
+    end,
+    config = function(_, opts)
+      local plugin = require "user.leetcode.plugin"
+      -- honest errors, no runner left busy, no submission sent twice; the texts name the keys for finishing a
+      -- submission on the website. First: should a later step raise (after an update of the plugin), :Leet may
+      -- still run, and must not run unguarded.
+      local keys = require "user.leetcode.keys"
+      plugin.guard_requests { copy = keys.lhs "yank", open = keys.lhs "open" }
+      require("leetcode").setup(opts)
+      -- :Leet always opens a tab of its own, so that :Leet exit returns instead of quitting Neovim
+      plugin.never_standalone()
+    end,
+  },
+  {
+    "AstroNvim/astrocore",
+    -- No session is saved while LeetCode's storage directory is the working directory (from :Leet to :Leet exit):
+    -- it would reopen solution files without their problems, in that directory.
+    opts = function(_, opts) table.insert(opts.sessions.ignore.dirs, require("user.leetcode.buffers").home()) end,
   },
 }
