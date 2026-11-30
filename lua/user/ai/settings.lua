@@ -5,7 +5,7 @@
 -- The local model, context size, temperature and length limits are not settings: they were measured per action.
 local M = {}
 
-local json_file = require "user.ai.json_file"
+local json_file = require "user.json_file"
 local project_rules = require "user.ai.project_rules"
 local windows = require "user.ai.windows"
 

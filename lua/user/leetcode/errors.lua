@@ -16,8 +16,6 @@ M.START_FAILED_CODE = -1
 
 M.START_FAILED = "leetcode.nvim could not start its request."
 M.REQUEST_FAILED = "The request to LeetCode failed before it had an answer."
---- For a server error whose status is not known.
-M.SERVER_ERROR = "LeetCode had a server error. Try again later."
 M.MAYBE_RECORDED =
   " The submission may still have been recorded: check Submissions on the website before submitting again."
 

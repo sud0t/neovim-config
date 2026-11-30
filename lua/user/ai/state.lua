@@ -3,7 +3,7 @@
 local M = {}
 
 local claude = require "user.ai.claude"
-local json_file = require "user.ai.json_file"
+local json_file = require "user.json_file"
 local providers = require "user.ai.providers"
 
 local function notify(msg, level) vim.notify(msg, level or vim.log.levels.INFO, { title = "AI provider" }) end

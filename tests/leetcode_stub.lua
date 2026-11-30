@@ -11,28 +11,30 @@ local uv = vim.uv
 function M.has(text, piece) return type(text) == "string" and text:find(piece, 1, true) ~= nil end
 local has = M.has
 
---- Ends Neovim with an error unless tests/run.sh started the test `name`, with cache and data directories of
---- its own (<a new temporary directory>/<name>/{cache,data}): with any others, leetcode.nvim's cookie file and
---- solutions directory may be the user's real ones.
+--- Ends Neovim with an error unless tests/run.sh started the test `name`, with cache, data and state directories
+--- of its own (<a new temporary directory>/<name>/{cache,data,state}): with any others, leetcode.nvim's cookie file
+--- and solutions directory, and the last LeetCode session, may be the user's real ones.
 ---@param name string
 function M.refuse_outside_run_sh(name)
-  local cache_home, data_home = vim.env.XDG_CACHE_HOME, vim.env.XDG_DATA_HOME
+  local cache_home, data_home, state_home = vim.env.XDG_CACHE_HOME, vim.env.XDG_DATA_HOME, vim.env.XDG_STATE_HOME
   local function in_scratch()
-    if not (cache_home and data_home) then return false end
+    if not (cache_home and data_home and state_home) then return false end
     local scratch = vim.fs.dirname(cache_home)
     local real_scratch, temp = uv.fs_realpath(scratch), uv.fs_realpath(uv.os_tmpdir())
     return vim.fs.basename(scratch) == name
       and vim.fs.basename(cache_home) == "cache"
       and data_home == scratch .. "/data"
+      and state_home == scratch .. "/state"
       and vim.fn.stdpath "cache" == cache_home .. "/nvim"
       and vim.fn.stdpath "data" == data_home .. "/nvim"
+      and vim.fn.stdpath "state" == state_home .. "/nvim"
       and real_scratch ~= nil
       and temp ~= nil
       and vim.startswith(real_scratch, temp .. "/")
   end
   if not in_scratch() then
     io.stderr:write(
-      ("tests/%s.lua writes leetcode.nvim's files in Neovim's cache and data directories: run it as\n"):format(name)
+      ("tests/%s.lua writes LeetCode's files in Neovim's cache, data and state directories: run it as\n"):format(name)
         .. ("  tests/run.sh %s\nwhich gives it directories of its own\n"):format(name)
     )
     vim.cmd "cq"
@@ -137,27 +139,53 @@ M.QUESTION = {
   similar = { { difficulty = "Medium", title_slug = "3sum", title = "3Sum", paid_only = false } },
 }
 
---- The problem-list entry leetcode.nvim's picker gives `Question(entry):mount()` for M.QUESTION (the fields of
---- lua/leetcode/api/utils.lua, normalize_problems), with `status`.
+--- Another problem: M.QUESTION with `fields` in place of its own (frontend_id, title, title_slug, is_paid_only).
+---@param fields table
+function M.question_like(fields) return vim.tbl_extend("force", vim.deepcopy(M.QUESTION), fields) end
+
+--- A problem whose description leetcode.nvim cannot build: its hints are no list, which the description asks
+--- whether it is empty (lua/leetcode-ui/split/description.lua, populate). Opening it raises after leetcode.nvim has
+--- made its tab and its solution file ("8.broken-description.py").
+M.BROKEN_DESCRIPTION =
+  M.question_like { id = "8", frontend_id = "8", title = "Broken", title_slug = "broken-description", hints = true }
+
+--- The problem-list entry leetcode.nvim's picker gives `Question(entry):mount()` for `question` (M.QUESTION when
+--- not given; the fields of lua/leetcode/api/utils.lua, normalize_problems), with `status`. Its id is text, as in
+--- a real list.
 ---@param status? "ac"|"notac"|"todo"
-function M.problem_entry(status)
+---@param question? table
+function M.problem_entry(status, question)
+  question = question or M.QUESTION
   return {
     status = status or "todo",
-    id = 1,
-    frontend_id = M.QUESTION.frontend_id,
-    title = M.QUESTION.title,
+    id = tonumber(question.id) or 1,
+    frontend_id = tostring(question.frontend_id),
+    title = question.title,
     title_cn = "",
-    title_slug = M.QUESTION.title_slug,
-    link = "https://leetcode.com/problems/two-sum/",
-    paid_only = false,
+    title_slug = question.title_slug,
+    link = ("https://leetcode.com/problems/%s/"):format(question.title_slug),
+    paid_only = question.is_paid_only,
     ac_rate = 55.5,
-    difficulty = "Easy",
+    difficulty = question.difficulty,
     starred = false,
     topic_tags = {},
   }
 end
 
+--- Makes `entries` (as M.problem_entry gives them) leetcode.nvim's problem-list cache, written as the plugin
+--- writes it (lua/leetcode/cache/problemlist.lua, write). Only once :Leet has started.
+---@param entries table[]
+function M.write_problem_list(entries) require("leetcode.cache.problemlist").write { data = entries } end
+
 ---------------------------------------------------------------------------------------------------- stand-in
+
+--- The title slug a "question" request asks for.
+---@param req leetcode_stub.Request
+---@return string?
+function M.slug_asked(req)
+  local decoded, body = pcall(vim.json.decode, req.body)
+  return decoded and type(body) == "table" and type(body.variables) == "table" and body.variables.titleSlug or nil
+end
 
 -- Ways of answering that are no answer: never ("silent"; a request without a callback then hits plenary's own
 -- time limit, as "timeout" does), later when the test says so ("held"), plenary's error on a failed start
@@ -209,6 +237,7 @@ end
 ---@field callback_errors string[] errors raised while the stand-in called back (plenary's error for a curl failure without on_error, or a call that a libuv callback may not make)
 ---@field curl_jobs table[] curl processes plenary.job was asked to start (it refuses them)
 ---@field question table the problem the "question" answer serves (a copy of M.QUESTION)
+---@field questions table<string, table> the problems the "by_slug" answer serves, by title slug (M.QUESTION's at first): a slug not there gets LeetCode's answer for an unknown one, a null question
 
 local installed = false
 
@@ -228,6 +257,7 @@ function M.install()
     callback_errors = {},
     curl_jobs = {},
     question = vim.deepcopy(M.QUESTION),
+    questions = { [M.QUESTION.title_slug] = vim.deepcopy(M.QUESTION) },
   }
   lc.answers = {
     ok = { status = 200, body = OK_BODY },
@@ -235,6 +265,10 @@ function M.install()
     ["403"] = { status = 403, body = [[{"error":"x"}]] },
     nameless = { status = 200, body = NAMELESS_BODY },
     question = function() return { status = 200, body = vim.json.encode { data = { question = lc.question } } } end,
+    by_slug = function(req)
+      local question = lc.questions[M.slug_asked(req)] or vim.NIL
+      return { status = 200, body = vim.json.encode { data = { question = question } } }
+    end,
   }
 
   local function resolve(spec, req)

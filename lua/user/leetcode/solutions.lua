@@ -56,6 +56,7 @@ function M.close(buf)
   if buffers.kind(buf) ~= "solution" then
     error(("LeetCode: buffer %d is no open problem's solution"):format(buf), 2)
   end
+  require("user.leetcode.tree.view").before_problem_closes(buf)
   -- (Neovim closes the solution's window, wherever it is; leetcode.nvim then closes the rest of the problem)
   local deleted, err = pcall(vim.cmd.bdelete, { args = { buf }, mods = { confirm = true } })
   -- Cancel to the question keeps the buffer modified (as does a save that failed, which Neovim reports), and

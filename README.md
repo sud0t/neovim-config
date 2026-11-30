@@ -177,10 +177,10 @@ repository: what the configuration needs, where things are, and how to check a c
 
 On top of AstroNvim it has language packs from AstroCommunity, Git that is changed only from the file tree,
 debugging with nvim-dap-view, Jupyter cells in Python files, a preview of a Markdown buffer as github.com would
-show it (`<Leader>gm`, see "Markdown preview"), LeetCode with its actions on `<Leader>L` and a sign-in that takes
-the session of LibreWolf or Firefox (`:Leet`, see "LeetCode"), and AI on `<Leader>A`: actions and a chat with a
-local model, Claude or another provider, with the chat's tools in a sandbox. which-key shows the keys, and the
-header of each file in lua/plugins/ says what that file changes.
+show it (`<Leader>gm`, see "Markdown preview"), LeetCode with its actions on `<Leader>L`, a view of its problems
+in neo-tree and a sign-in that takes the session of LibreWolf or Firefox (`:Leet`, see "LeetCode"), and AI on
+`<Leader>A`: actions and a chat with a local model, Claude or another provider, with the chat's tools in a
+sandbox. which-key shows the keys, and the header of each file in lua/plugins/ says what that file changes.
 
 ## Install
 
@@ -226,9 +226,9 @@ Linux is assumed: lua/plugins/toggleterm.lua and lua/user/ai/claude_code.lua rea
 | lua/community.lua | The AstroCommunity modules that are imported: language packs, neotest, CodeCompanion, Diffview |
 | lua/plugins/ | One spec file per plugin or topic: what this configuration changes in AstroNvim's and the community's plugins, and the plugins it adds |
 | lua/polish.lua | Plain Lua that runs after the plugins are set up |
-| lua/user/ | This configuration's own modules: Git from the file tree (git.lua, git_prompts.lua, git_commit.lua), Jupyter cells (jupyter.lua), signature help on `<Leader>lh`, and its ghost text, which `<Leader>uG` switches with the inlay hints (signature_help.lua, signature_ghost.lua), two helpers for windows and keys, ai/, leetcode/ and markdown_preview/ |
+| lua/user/ | This configuration's own modules: Git from the file tree (git.lua, git_prompts.lua, git_commit.lua), Jupyter cells (jupyter.lua), signature help on `<Leader>lh`, and its ghost text, which `<Leader>uG` switches with the inlay hints (signature_help.lua, signature_ghost.lua), two helpers for windows and keys, a JSON file written whole or not at all, for ai/ and leetcode/ (json_file.lua), ai/, leetcode/ and markdown_preview/ |
 | lua/user/ai/ | The AI actions, the chat and its tool sandbox: [docs/ai-modules.md](docs/ai-modules.md) is the map |
-| lua/user/leetcode/ | What this configuration adds to leetcode.nvim: the sign-in with the session of LibreWolf or Firefox, the `<Leader>L` keys and the keys hidden in LeetCode's buffers, saving solutions, `:Leet exit`, the texts of failed requests, the browser pages and the files for Python's language tools: "Where the LeetCode code is" says what each module does |
+| lua/user/leetcode/ | What this configuration adds to leetcode.nvim: the sign-in with the session of LibreWolf or Firefox, the `<Leader>L` keys and the keys hidden in LeetCode's buffers, saving solutions, `:Leet exit`, the texts of failed requests, the browser pages, the files for Python's language tools, the menu's Last Session and the Problems view in neo-tree (tree/): "Where the LeetCode code is" says what each module does |
 | lua/user/markdown_preview/ | The Markdown preview of `<Leader>gm`: "Markdown preview" says what each module does, and "Licence" where github-markdown-dark.css and emoji.json come from |
 | srt-ai.json | The rules of the tool sandbox: what the chat's commands and file tools may read and write |
 | ai-rules-local.md, ai-rules-cloud.md | Optional, and made from `<Leader>AS`: the instructions that go along with every chat (lua/user/ai/chat.lua) |
@@ -302,20 +302,24 @@ What the page does not prevent:
 `:Leet` opens LeetCode in Neovim, through leetcode.nvim, which lua/plugins/leetcode.lua loads only when the
 command runs. The entry "LeetCode" of the dashboard, on `c`, runs it (lua/plugins/snacks.lua), and so does
 `nvim +Leet`. In LeetCode you pick a problem, read its description, write the solution in a file, and run and
-submit it from Neovim; the problem's other pages on the website open in the browser.
+submit it from Neovim; the problem's other pages on the website open in the browser. Last Session on LeetCode's
+menu reopens the problems you had open, and `\` in a LeetCode tab lists your problems in neo-tree (see "What the
+menu, `<Leader>L` and the Problems view are for").
 
 ### Starting and leaving LeetCode
 
-`:Leet` opens LeetCode's menu in a tab of its own, beside whatever is open: no buffer is replaced or closed, a
-modified one included. Each problem you open gets a tab of its own as well, with its solution and its description,
-and its console on `<Leader>Lc`. While LeetCode is open, Neovim's working directory is the solutions directory,
-~/.local/share/nvim/leetcode, where leetcode.nvim keeps one file per problem and language.
+`:Leet` opens LeetCode's menu, which the messages call the home page, in a tab of its own, beside whatever is
+open: no buffer is replaced or closed, a modified one included. Each problem you open gets a tab of its own as
+well, with its solution and its description, and its console on `<Leader>Lc`. While LeetCode is open, Neovim's
+working directory is the solutions directory, ~/.local/share/nvim/leetcode, where leetcode.nvim keeps one file
+per problem and language.
 
 `:Leet exit`, or Exit in the menu (`qa`), closes the problems and LeetCode's tabs and returns to the tab `:Leet`
 was run from, with the working directory it had. When that tab has been closed, it goes to another tab outside
 LeetCode, and when none is left, to the dashboard in a new tab. Neither quits Neovim (lua/user/leetcode/exit.lua).
 Modified solutions are written before they close (see "Closing a problem and saving its solution"), and the keys
-hidden in LeetCode's buffers come back.
+hidden in LeetCode's buffers come back. The problems open as you leave are kept for Last Session (see "Reopening
+the last LeetCode session").
 
 ### Signing in from the browser
 
@@ -427,7 +431,8 @@ the language you left with `:Leet lang` shown in a tab of its own.
 `<Leader>x` in a solution closes its problem: Neovim closes the solution, and leetcode.nvim the rest of the
 problem. When the solution has unsaved edits, Neovim asks first: Yes writes them, No closes the problem and leaves
 the file as it was, and Cancel closes nothing. In a solution this `<Leader>x` takes the place of the usual one,
-whose switch to another buffer fails in the solution's window (`winfixbuf`).
+whose switch to another buffer fails in the solution's window (`winfixbuf`). `<Leader>x` on a problem's row in the
+Problems view closes that problem the same way.
 
 A solution with unsaved edits is written when its window closes, before leetcode.nvim deletes its buffer: after
 `:q`, `:close`, `:tabclose`, `:Leet exit`, Exit in the menu, and `:Leet lang` for the solution of the language you
@@ -451,6 +456,146 @@ reset among them. lua/user/leetcode/solutions.lua does the writing, the closing 
 Reopening a problem, from the problem list (`<Leader>Lp`) for instance, opens its solution file as you left it,
 an accepted problem's too: lua/plugins/leetcode.lua sets leetcode.nvim's `editor.reset_previous_code` to `false`,
 which would otherwise put LeetCode's template in place of an accepted problem's code.
+
+### What the menu, `<Leader>L` and the Problems view are for
+
+LeetCode's work is split three ways, with little overlap: the menu starts things and holds the account and the
+cache, `<Leader>L` works on the problem in front of you, and the Problems view moves between problems.
+
+| To | On the menu | With `<Leader>L` | In the Problems view (`\`) |
+|---|---|---|---|
+| Find a problem: the list, a random one, the question of the day | Problems > List, Random, Daily | `<Leader>Lp`, `<Leader>LP`, `<Leader>Lq` | |
+| Reopen the problems of the last session | Last Session (`l`), all at once | | The Last session group, one at a time |
+| Reopen a problem that has a solution file | | | The In progress and Solved groups |
+| Go to another open problem | | | The Open group |
+| Work on the problem: description, console, language, run, submit, code, its pages in the browser | | The keys in "The `<Leader>L` keys" | |
+| Close a problem | | `<Leader>x` in its solution | `<Leader>x` on its row |
+| Go back to the menu | | `<Leader>Lm` | |
+| Sign in, see the statistics, the cookie and the cache, leave LeetCode | Its buttons | | |
+
+### Reopening the last LeetCode session
+
+Last Session, the second button of LeetCode's menu (after Problems), on `l`, reopens the problems that were open
+when you last left LeetCode: as LeetCode problems, with their description and console, each with its solution in
+the language it had. Nothing is fetched before you press it (lua/user/leetcode/last_session.lua).
+
+The record is taken as you leave LeetCode with `:Leet exit` or Exit, and as Neovim quits with LeetCode open. It
+holds the problems open then, in tab order, each with the language of its solution, and the one that was current:
+the problem of the current tab, or else of the tab before it, as when you press Exit in the menu's tab. A problem
+open in two languages is kept once, in the language of its first tab. A record holds at most 20 problems: with
+more open, it keeps the first 20 in tab order, and a warning says so. Leaving with no problem open keeps the
+record from before, and so does a crash. The record is ~/.local/state/nvim/leetcode/last_session.json, a file only
+you can read (mode 0600), written whole or not at all. Each write narrows its directory to you, and refuses a
+symbolic link or another user's directory in its place, with a warning that the session is not kept.
+
+Pressing Last Session:
+
+- Signed out, it sends nothing and says to sign in first. Without a record, it says that there is none.
+- When more than 5 of the record's problems are not open, it asks first, as each of them is fetched from
+  LeetCode. No, the default, sends nothing.
+- It goes through the record's problems in order. One that is open already, in any language, is only gone to;
+  each other is fetched from LeetCode, with one request, while Neovim waits.
+- A problem that can be refused without asking LeetCode is passed over: one missing from the problem list (or
+  any, when that list cannot be read), one that is Premium only, or one in a language leetcode.nvim does not have.
+- The first problem whose request fails, or for which leetcode.nvim has no template in the recorded language and
+  opens its language picker, stops it there: a refusal from LeetCode predicts the next, and the picker waits in
+  the current tab.
+- Unless it stopped, it ends in the tab of the problem that was current.
+
+One message ends it: how many of the record's problems it reopened or went to ("Reopened 2 of 4."), then "Not
+reopened:" with each problem passed over and why, and "Stopped at" with the problem it stopped at and why,
+followed by "not tried:" and the problems after that one. It is a warning unless every problem of the record is
+open. A failed request is told as "When opening a problem fails" describes, and leetcode.nvim then adds its own
+warning "Question is for premium users only", which it gives for every problem it did not get. Last Session
+leaves the record as it is: the problems it did not reopen stay in it until the record is next taken, which
+replaces it with the problems open then.
+
+A record that cannot be read, is no regular file, is larger than 64 KiB, is not JSON, has another version, or
+holds more than 20 problems or a slug or language of another form, is never replaced. Last Session reports why as
+an error, the Problems view shows it in its Last session group, and each time the record would be taken, a
+warning says that the problems open are not kept; the warning given as Neovim quits cannot be seen. To start
+afresh, delete the file, and the next record is written in its place:
+
+```sh
+rm ~/.local/state/nvim/leetcode/last_session.json
+```
+
+### The Problems view in neo-tree
+
+`\` in a LeetCode tab, the menu's or a problem's, shows the Problems view: a neo-tree window that lists your
+LeetCode problems instead of files, with no path, file extension, source selector or Git. `\` again, or `q` in the
+view, closes it. Each tab has a view of its own. In any other tab `\` toggles neo-tree's Files, with its source
+selector, as it does without LeetCode (lua/user/leetcode/tree/).
+
+One row, LeetCode, holds the groups, in this order:
+
+- Open: the problems open in LeetCode, in tab order. A problem open in two languages has a row for each.
+- Last session: the problems of the last LeetCode session that are not open, in the record's order and languages
+  (see "Reopening the last LeetCode session"). A record that cannot be read shows why here.
+- In progress: the other problems that have a solution file in the solutions directory and are not accepted, or
+  whose status is not known, the newest file first.
+- Solved: the accepted problems that have a solution file, the newest file first. It starts collapsed.
+
+A problem that is open shows only in Open, and any other only in the first group it fits; a group without rows is
+not shown. A problem found on disk shows the language of its newest solution file, and opens in it. A row shows a
+marker when it is the problem of the tab the view is in, then the problem's status icon (accepted, attempted, or a
+lock when it is Premium only), its language's icon, and its number and title, such as "1. Two Sum", in the colour
+of its difficulty.
+
+| Key | On a group | On an open problem | On any other problem |
+|---|---|---|---|
+| `<CR>`, double click | Expand or collapse it | Go to its solution, in its tab | Open it as a LeetCode problem, in the row's language, with one request to LeetCode |
+| `l` | Expand it, or go to its first row | As `<CR>` | As `<CR>` |
+| `h` | Collapse it, or go up to the LeetCode row | Go to its group | Go to its group |
+| `<Leader>x` | Say that only an open problem can be closed | Close the problem, asking first to save its edits, as `<Leader>x` in its solution does | Say that only an open problem can be closed |
+
+`R` draws the view again, `?` lists its keys, `q` closes it, and `<Esc>` is neo-tree's cancel. `<Tab>` and
+`<S-Tab>` do nothing, as the view has no other source to switch to. Every other key of neo-tree's, those for files
+and Git among them, is off in the view, and which-key on `<Leader>` lists only `x`.
+
+After `<CR>` has gone to a problem in another tab, or opened one, the view is shown in that tab too, with the
+cursor left in the solution. When a problem does not open, a notification titled "LeetCode problems" names it and
+says why. Without a request, the view refuses a problem when you are not signed in, when the problem is missing
+from the problem list or that list cannot be read, when it is Premium only, or when its language is not one of
+leetcode.nvim's. A request that fails is told as "When opening a problem fails" describes. When leetcode.nvim has
+no template in the row's language, its language picker opens, and the notification says to choose there.
+
+Drawing the view asks LeetCode for nothing. It reads the open problems, the record of the last LeetCode session,
+the names of the solution files in ~/.local/share/nvim/leetcode, and leetcode.nvim's problem list, which the
+plugin fetches for `<Leader>Lp` and keeps in ~/.cache/nvim/leetcode/problemlist. Titles, difficulties, status and
+the Premium mark come from that list, so a status is as recent as the list: a submission made in Neovim updates
+it, and Cache > Update on the menu fetches it again, with what you did on the website.
+
+Without the list, a row shows the problem's slug in place of its title, every problem found on disk is in
+progress, and a message at the top says that Problems > List on the menu brings the list. A list that cannot be
+read, or that another version of leetcode.nvim wrote, gets a message that names the file and the cause and says to
+update it with Cache > Update; the rows are then as without a list. Opening a problem from the view or from Last
+Session needs the list too: without it, a problem that is not open is refused.
+
+A solution file with leetcode.nvim's older name, `<number>.<slug>-<language>.<extension>`, reads as a problem
+whose slug ends in the language, which no problem list has: its row does not open, but the problem list
+(`<Leader>Lp`) opens that problem with that file.
+
+The view closes with its tab's problem, however the problem closes (`<Leader>x`, `:q`, `:close`, `<C-w>c`,
+`:tabclose`, `:bdelete`), with the menu's own window in the menu's tab (closing a split of the menu leaves it),
+and at `:Leet exit` and Exit; any other neo-tree window in that tab closes with it. The view goes first because of
+neo-tree's `close_if_last_window`, which AstroNvim turns on and which looks only at the current tab: leetcode.nvim
+closes a problem's windows partly later or from another tab, and neo-tree would then close a window elsewhere, or
+split a modified buffer into the closing tab (lua/user/leetcode/tree/view.lua). The view is drawn again as you
+enter a buffer in its tab, and when a problem closes in another tab.
+
+What that costs, in a problem's tab that shows only the solution and the view (the description hidden with
+`<Leader>Ld`):
+
+- `<C-w>c`, `:close` or a typed `:bdelete` in the solution closes the problem and its tab as it should, and
+  nothing else, but shows Neovim's error E855, "Autocommands caused command to abort". `:q` and `<Leader>x` show
+  none.
+- Cancel at `<Leader>x`'s question keeps the problem open, but the view has closed already: `\` opens it again.
+- A `:qa` that Neovim refuses for unsaved buffers has closed that tab's view already.
+
+After a reload of the configuration (`:AstroReload`), `\` in a LeetCode tab does not open the view: a warning says
+that it could no longer be closed safely with its problem, and to restart Neovim. A restart cures it. The reload
+makes the autocommands that close the view anew, after neo-tree's own, and the view needs them to run first.
 
 ### When a run or a submission fails
 
@@ -476,13 +621,35 @@ To submit in the browser, `<Leader>Ly` copies the code and `<Leader>Lo` opens th
 into the website's editor and submit it there. The texts that suggest the browser name both keys.
 
 A run, a submission and each check of their verdict have 30 s: then curl gives up, and the text says that no
-answer came in time. A submission is never sent again by itself, while leetcode.nvim sends other requests up to
-five more times after a server error. When a submission meets a server error, or a connection that failed after
-the submission was sent (no answer in time, the connection closed or broken off, an HTTP/2 error), the text adds
-that it may still have been recorded: open Submissions (`<Leader>LO`) and look before you submit again.
+answer came in time. A submission is never sent again by itself, nor is a request that Neovim waits for (see
+"When opening a problem fails"); leetcode.nvim sends its other requests up to five more times after a server
+error. When a submission meets a server error, or a connection that failed after the submission was sent (no
+answer in time, the connection closed or broken off, an HTTP/2 error), the text adds that it may still have been
+recorded: open Submissions (`<Leader>LO`) and look before you submit again.
 
 Whatever fails, the runner is free again afterwards: the next `<Leader>Lr` goes out, without leetcode.nvim's
 "Runner is busy". The check of a session at the sign-in names the same causes.
+
+### When opening a problem fails
+
+Every way of opening a problem fetches it from LeetCode while Neovim waits: Problems > List, Random and Daily on
+the menu, `<Leader>Lp`, `<Leader>LP` and `<Leader>Lq`, the Problems view and Last Session. A request that fails is
+told in the texts of "When a run or a submission fails". A server error is told after one request: leetcode.nvim
+would send a request that Neovim waits for up to five more times, which can freeze Neovim for up to a minute, so
+try again later yourself.
+
+An answer that names the problem in a form that is not opened is refused before anything is written or run, with
+the error "LeetCode's answer names the problem in a form that is not opened". The problem's slug must be at most
+100 ASCII letters, digits and hyphens, and its number ASCII letters, digits, hyphens and dots, without "..":
+leetcode.nvim makes the solution's file name from the two, writes the file and opens it with an Ex command,
+unescaped. leetcode.cn's problem numbers with other characters are refused by this too; this configuration is
+used with leetcode.com.
+
+After any failed fetch, leetcode.nvim adds its own warning "Question is for premium users only": it gives it for
+every problem it did not get, so it is no sign of a Premium lock. The Problems view and Last Session refuse a
+Premium-only problem before asking LeetCode, saying "Premium only". When either opens a problem and leetcode.nvim
+fails partway, whatever it had opened of the problem is closed again, and a solution file made by that attempt is
+deleted; a solution file that was there before stays.
 
 ### The problem's pages in the browser
 
@@ -536,25 +703,28 @@ there: lua/plugins/leetcode.lua adds the directory to AstroNvim's `sessions.igno
 reopen the solution files without their problems. So quitting Neovim with LeetCode open saves neither the "Last
 Session" nor the directory's session for that Neovim: the dashboard's Last Session stays the one from before, and
 the other tabs of that Neovim are not saved either. Leave LeetCode with `:Leet exit` before you quit to have them
-saved. The session keys, `<Leader>S`, are hidden in LeetCode's buffers.
+saved. The session keys, `<Leader>S`, are hidden in LeetCode's buffers. What is kept as Neovim quits is
+LeetCode's own record of the open problems, for Last Session on LeetCode's menu (see "Reopening the last LeetCode
+session"), which is not the dashboard's Last Session.
 
 ### Not there yet
 
 These are planned, not built:
 
-- A list of the problems opened before, to reopen them as LeetCode problems, and a "Last Session" that reopens the
-  problems of the last LeetCode session in one step. Until then the problem list (`<Leader>Lp`) reopens a problem
-  with its solution as you left it; a solution file opened from the file tree opens as a plain file, without its
-  problem and without the `<Leader>L` keys.
-- A view of LeetCode's problems in the file tree.
 - Submissions, the editorial and the community's solutions inside Neovim: `<Leader>LO` opens their pages in the
   browser.
 - Running and debugging a solution on this machine.
 
+One annoyance is known: while LeetCode is open, Neovim's working directory is the solutions directory, which
+leetcode.nvim sets as it starts. So `\` in a tab outside LeetCode makes neo-tree ask "File not in cwd. Change cwd
+to <the file's directory>?": answer No, or leave LeetCode first.
+
 ### Where the LeetCode code is
 
 - lua/plugins/leetcode.lua: leetcode.nvim's options, the modules that follow `:Leet` and `:Leet exit` (`PARTS`,
-  each with an `on_enter` and an `on_leave`), and the solutions directory in AstroNvim's `sessions.ignore.dirs`.
+  each with an `on_enter` and an `on_leave`), the solutions directory in AstroNvim's `sessions.ignore.dirs`, and
+  the autocommands that close the Problems view with its problem or menu, made in astrocore's `autocmds` so that
+  they exist from startup and run before neo-tree's.
 - lua/user/leetcode/plugin.lua: every use of leetcode.nvim's internals (below).
 - lua/user/leetcode/buffers.lua: which LeetCode buffer a buffer is (solution, pane or menu), and the solutions
   directory.
@@ -566,21 +736,31 @@ These are planned, not built:
 - lua/user/leetcode/pages.lua: the problem's pages in the browser.
 - lua/user/leetcode/python.lua and prelude.py: the files for basedpyright and ruff.
 - lua/user/leetcode/init.lua, session.lua and firefox_cookies.lua: the sign-in from the browser.
+- lua/user/leetcode/last_session.lua: the record of the last LeetCode session, and the menu's Last Session.
+- lua/user/leetcode/tree/: the Problems view. init.lua is the neo-tree source, which draws the view and maps its
+  keys; items.lua makes the groups and rows from what it is given; components.lua draws the parts of a row;
+  commands.lua carries out the keys; view.lua chooses the tree that `\` shows, and closes the view with its tab's
+  problem or menu. lua/plugins/neo-tree.lua adds the source to neo-tree after its own options, and
+  lua/plugins/astrocore.lua maps `\` to view.lua.
+- lua/user/json_file.lua: a JSON file written whole or not at all, for the record and for the AI's state and
+  settings, and a read of a file that never blocks, for the record and leetcode.nvim's problem list.
 
 lua/user/leetcode/plugin.lua is the only code that touches parts of leetcode.nvim that are not its API: for the
-sign-in, the buttons of its sign-in page, its `:Leet cookie` commands, its cookie file, its check of a session with
-LeetCode, its menu and its signed-in state; how it starts, always in a tab of its own; the guards on its requests;
-and where its buffers, tabs and problems are and how it names solution files. Run
-`tests/run.sh leetcode leetcode_problem leetcode_exit leetcode_python` before you keep an update of the plugin in
-lazy-lock.json; an error that begins "leetcode.nvim changed:" comes from the same checks. After an update of
-LibreWolf or Firefox, a message that names another schema version means that its cookie database has changed: the
-comment on `SCHEMA` in lua/user/leetcode/firefox_cookies.lua says what to check in Firefox's source before another
-version is added.
+sign-in, its `:Leet cookie` commands, its cookie file, its check of a session with LeetCode, its menu and its
+signed-in state; the buttons on its menu's pages (the sign-in page's button and Last Session); how it starts,
+always in a tab of its own; the guards on its requests and on the problems they fetch; where its menu, buffers,
+tabs and problems are and how it names solution files; its problem-list cache, opening a problem as its picker
+does, how its picker shows problems (icons, colours), and a hook before it closes its problems as it is left. Run
+`tests/run.sh leetcode leetcode_problem leetcode_exit leetcode_python leetcode_resume leetcode_tree` before you
+keep an update of the plugin in lazy-lock.json; an error that begins "leetcode.nvim changed:" comes from the same
+checks. After an update of LibreWolf or Firefox, a message that names another schema version means that its
+cookie database has changed: the comment on `SCHEMA` in lua/user/leetcode/firefox_cookies.lua says what to check
+in Firefox's source before another version is added.
 
 ### Checks by hand
 
 The tests use no real LeetCode, start no browser and cannot look at the screen. After a change to the LeetCode
-modules or an update of leetcode.nvim, check by hand what their headers list:
+modules or an update of leetcode.nvim or neo-tree, check by hand what their headers list:
 
 - From the dashboard, `c` then `:Leet exit` shows the dashboard with its tabline and statusline; from a file,
   `:Leet exit` returns to the file and its working directory (tests/leetcode_exit.lua).
@@ -600,6 +780,13 @@ modules or an update of leetcode.nvim, check by hand what their headers list:
   without "Runner is busy" (tests/leetcode.lua).
 - The sign-in with the real LibreWolf: the list in the header of tests/leetcode.lua. The tests read no real
   profile.
+- Last Session against real LeetCode: each problem fetched once, with its description and console there, the
+  solutions in their languages, and the tab of the one that was current shown; and quitting Neovim with problems
+  open (`:qa`), then Last Session in a new Neovim (tests/leetcode_resume.lua).
+- The Problems view in a real terminal: its colours and icons; the view in the menu's tab; Cancel at
+  `<Leader>x`'s question with only the solution and the view in the tab (the problem stays, the view has closed
+  already) and with the description shown as well (both stay); `<C-w>c` with only the solution and the view (the
+  E855 message, nothing else) (tests/leetcode_tree.lua).
 
 No test checks that nothing is written while Neovim quits: Neovim fires no BufHidden then, and a test cannot set
 `v:exiting`.
@@ -632,14 +819,18 @@ not run them. Before you run a test or add one:
   file says what it covers and what is left to check by hand.
 - Run `tests/run.sh ai_sandbox ai_sandbox_chat` before you keep an update of CodeCompanion in lazy-lock.json: the
   sandbox wraps functions that are not part of the plugin's API.
-- Run `tests/run.sh leetcode leetcode_problem leetcode_exit leetcode_python` before you keep an update of
-  leetcode.nvim in lazy-lock.json: lua/user/leetcode/plugin.lua uses parts of the plugin that are not its API.
-  These tests start no browser and reach no network: tests/leetcode_stub.lua, which they share, stands in for
-  LeetCode behind plenary.curl and serves one problem, Two Sum. Each refuses to run outside tests/run.sh, which
-  gives it cache and data directories of its own: they write leetcode.nvim's cookie file and solution files.
+- Run `tests/run.sh leetcode leetcode_problem leetcode_exit leetcode_python leetcode_resume leetcode_tree` before
+  you keep an update of leetcode.nvim in lazy-lock.json: lua/user/leetcode/plugin.lua uses parts of the plugin
+  that are not its API. These tests start no browser and reach no network: tests/leetcode_stub.lua, which they
+  share, stands in for LeetCode behind plenary.curl and serves Two Sum, and the problems a test adds, by slug.
+  Each refuses to run outside tests/run.sh, which gives it cache, data and state directories of its own: they
+  write leetcode.nvim's cookie file and solution files, and the record of the last LeetCode session.
+- Run `tests/run.sh leetcode_tree` before you keep an update of neo-tree or AstroNvim: the Problems view relies on
+  parts of them that are not their API (neo-tree's custom sources, its merge of mappings and its WinClosed
+  handler; AstroNvim's options for neo-tree and astrocore's `autocmds`).
 - tests/leetcode.lua covers the sign-in from the browser, the guards on leetcode.nvim's requests (the text of
-  every refusal, a submission sent once, a request that fails before an answer) and the dashboard's entry for
-  `:Leet`. It needs `sqlite3`, and reads no real profile.
+  every refusal, a submission sent once, a request that fails before an answer, a request that Neovim waits for
+  sent once) and the dashboard's entry for `:Leet`. It needs `sqlite3`, and reads no real profile.
 - tests/leetcode_problem.lua covers LeetCode with a problem open: the plugin's options, which LeetCode buffer a
   buffer is, the look of the description, sessions, the runner after a failed run or submission, the `<Leader>L`
   keys and the hidden keys of each kind of buffer, writing and closing solutions and the reset, the browser keys,
@@ -651,6 +842,18 @@ not run them. Before you run a test or add one:
 - tests/leetcode_python.lua covers the three files for Python's language tools and what basedpyright and ruff
   report on a solution with them and without them. It needs both from Mason, and starts no leetcode.nvim. Run it
   after an update of basedpyright, ruff or leetcode.nvim, or a change to the Python language server settings.
+- tests/leetcode_resume.lua covers the last LeetCode session: the menu's Last Session, reading the record (every
+  kind of damaged file, a FIFO, a file too large), taking it (the Exit button, `:Leet exit`, Neovim quitting, none
+  open, a write that fails, a record that cannot be read, more problems than a record holds, planted symbolic
+  links), pressing Last Session (signed out, the order and the current tab, the stop at the first failed request,
+  the question above 5, the language picker), and opening a problem (its refusals, failed requests, a mount that
+  fails partway, and an answer that names the problem in a form that is not opened, by every way leetcode.nvim
+  opens one).
+- tests/leetcode_tree.lua covers the Problems view: which tree `\` shows where, the groups and rows (no paths or
+  extensions, the messages for a missing or damaged problem list and a damaged record, no request while drawing),
+  the view's keys, `<CR>` and `<Leader>x` on its rows, closing the view as problems and LeetCode close (each time
+  with another buffer modified: no other window closed, nothing split, no tab left with only a tree), and the
+  refusal after a configuration reload.
 - tests/jupyter.lua needs `jupytext`.
 - tests/multicursor.lua checks the cursors only in a Neovim that has them (0.13 and later): put one first in
   `PATH`. In an older Neovim it checks that the keys stay unmapped.

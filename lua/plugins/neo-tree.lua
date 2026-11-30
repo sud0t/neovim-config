@@ -1,12 +1,15 @@
--- The file tree's keys. <Leader> lists only the tree's own keys, the same in every source, each acting on the row
--- under the cursor; the global <Leader> keys are hidden here (user/hidden_keys.lua). Everything that changes the
--- repository is on <Leader>g (user/git.lua, user/git_prompts.lua, user/git_commit.lua): a file buffer's Git keys
--- only look.
+-- The file tree's keys. <Leader> lists only the tree's own keys, the same in every file source (Files, Bufs, Git),
+-- each acting on the row under the cursor; the global <Leader> keys are hidden here (user/hidden_keys.lua).
+-- Everything that changes the repository is on <Leader>g (user/git.lua, user/git_prompts.lua,
+-- user/git_commit.lua): a file buffer's Git keys only look. The LeetCode tabs' Problems view is a source of its own,
+-- outside the selector, whose only <Leader> key is <Leader>x and whose other keys are its own
+-- (user/leetcode/tree/init.lua, added after this file's options).
 -- A key set to false is one that neo-tree or AstroNvim maps. neo-tree 3.42 compares these keys as written (its
 -- normalize_mappings never finds the table), so each is spelled as neo-tree's defaults.lua spells it.
 
---- <Tab> in visual mode. neo-tree maps a visual mode key only as the twin of the same key's normal mode command
---- (<Tab>: the next source), and hands the twin the rows selected earlier as well: so the tree buffer maps this.
+--- <Tab> in visual mode, in a source that can select rows. neo-tree maps a visual mode key only as the twin of the
+--- same key's normal mode command (<Tab>: the next source), and hands the twin the rows selected earlier as well:
+--- so the tree buffer maps this.
 local function select_highlighted()
   local state = assert(require("neo-tree.sources.manager").get_state_for_window(), "not in a neo-tree window")
   local first, last = vim.fn.line "v", vim.fn.line "."
@@ -22,7 +25,14 @@ end
 --- <Leader> mapping made after the tree was opened is hidden as well.
 local function set_buffer_keys()
   local buf = vim.api.nvim_get_current_buf()
-  vim.keymap.set("x", "<Tab>", select_highlighted, { buffer = buf, desc = "Select the highlighted files" })
+  -- (on the next turn of the loop: as a tree's window first opens, neo-tree names its source after this event)
+  vim.schedule(function()
+    local win = vim.fn.bufwinid(buf)
+    local state = win ~= -1 and require("neo-tree.sources.manager").get_state_for_window(win)
+    if state and state.commands.select_visual then
+      vim.keymap.set("x", "<Tab>", select_highlighted, { buffer = buf, desc = "Select the highlighted files" })
+    end
+  end)
   local leader = vim.g.mapleader
   require("user.hidden_keys").hide(buf, function(lhs) return vim.startswith(lhs, leader) end)
 end
@@ -84,128 +94,135 @@ end
 
 ---@type LazySpec
 return {
-  "nvim-neo-tree/neo-tree.nvim",
-  opts = {
-    commands = {
-      commit_in_editor = function(state) commit(state) end,
-      commit_in_editor_and_push = function(state) commit(state, { push = true }) end,
-      amend_in_editor = function(state) commit(state, { amend = true }) end,
-      -- Not named as neo-tree's git_push, git_pull, git_revert_file and git_undo_last_commit: a source prefers
-      -- its own command to one of the same name given here, and those wait for git and ask at the cursor's row.
-      push_in_background = function(state) require("user.git_prompts").push(repository(state)) end,
-      pull_in_background = function(state) require("user.git_prompts").pull(repository(state)) end,
-      fetch_in_background = function(state) require("user.git").fetch(repository(state)) end,
-      undo_last_commit = function(state) require("user.git_prompts").undo_last_commit(repository(state)) end,
-      unstage_all = function(state) require("user.git").unstage_all(repository(state)) end,
-      revert_file = function(state)
-        local node = row(state)
-        if node then require("user.git_prompts").revert(repository(state), node:get_id(), node.name) end
-      end,
-      ignore_file = function(state)
-        local node = row(state)
-        if node then require("user.git").ignore(repository(state), node:get_id()) end
-      end,
-      switch_branch = function(state) require("user.git_prompts").switch_branch(repository(state)) end,
-      new_branch = function(state) require("user.git_prompts").new_branch(repository(state)) end,
-      delete_branch = function(state) require("user.git_prompts").delete_branch(repository(state)) end,
-      stash_changes = function(state) require("user.git_prompts").stash(repository(state)) end,
-      pop_stash = function(state) require("user.git_prompts").pop_stash(repository(state)) end,
-      drop_stash = function(state) require("user.git_prompts").drop_stash(repository(state)) end,
-      close_buffer = close_buffer,
-      clear_selection_or_cancel = function(state)
-        if next(state.selected) then
-          state.commands.clear_selection(state)
-        else
-          state.commands.cancel(state)
-        end
-      end,
-    },
-    event_handlers = {
-      { event = "neo_tree_buffer_enter", handler = set_buffer_keys },
-    },
-    window = {
-      mappings = {
-        -- as <Tab> and <S-Tab> change buffers outside the tree
-        ["<Tab>"] = "next_source",
-        ["<S-Tab>"] = "prev_source",
-        ["<C-S-i>"] = false, -- neo-tree's invert selection: the same key as <S-Tab>
-        ["<"] = false,
-        [">"] = false,
-        ["[b"] = false,
-        ["]b"] = false,
-        ["<esc>"] = { "clear_selection_or_cancel", desc = "Clear selection, or close the preview" },
-        ["<C-;>"] = false, -- neo-tree's clear selection
-        -- neo-tree's toggle folder (<CR> does that); while it is mapped, which-key cannot open on <Leader>
-        ["<space>"] = false,
-        T = false,
-        Tf = false,
-        Th = false,
-        Tv = false,
-        ["<Leader>tf"] = { "toggleterm_float", desc = "Terminal in this folder (float)" },
-        ["<Leader>th"] = { "toggleterm_horizontal", desc = "Terminal in this folder (horizontal)" },
-        ["<Leader>tv"] = { "toggleterm_vertical", desc = "Terminal in this folder (vertical)" },
-        ["<Leader>ff"] = { "find_files_in_dir", desc = "Find files in this folder" },
-        ["<Leader>fF"] = { "find_all_files_in_dir", desc = "Find all files in this folder" },
-        ["<Leader>fw"] = { "find_words_in_dir", desc = "Find words in this folder" },
-        ["<Leader>fW"] = { "find_all_words_in_dir", desc = "Find words in all files in this folder" },
-        ["<Leader>x"] = { "close_buffer", desc = "Close buffer" },
-        ["<Leader>ga"] = { "git_add_file", desc = "Stage file" },
-        ["<Leader>gA"] = { "git_add_all", desc = "Stage all" },
-        ["<Leader>gu"] = { "git_unstage_file", desc = "Unstage file" },
-        ["<Leader>gt"] = { "git_toggle_file_stage", desc = "Stage or unstage file" },
-        ["<Leader>gx"] = { "unstage_all", desc = "Unstage all" },
-        ["<Leader>gr"] = { "revert_file", desc = "Revert file" },
-        ["<Leader>gi"] = { "ignore_file", desc = "Ignore file" },
-        ["<Leader>gc"] = { "commit_in_editor", desc = "Commit" },
-        ["<Leader>gC"] = { "amend_in_editor", desc = "Amend last commit" },
-        ["<Leader>gg"] = { "commit_in_editor_and_push", desc = "Commit and push" },
-        ["<Leader>gU"] = { "undo_last_commit", desc = "Undo last commit" },
-        ["<Leader>gp"] = { "push_in_background", desc = "Push" },
-        ["<Leader>gl"] = { "pull_in_background", desc = "Pull" },
-        ["<Leader>gf"] = { "fetch_in_background", desc = "Fetch" },
-        ["<Leader>gb"] = { "switch_branch", desc = "Switch branch" },
-        ["<Leader>gB"] = { "new_branch", desc = "New branch" },
-        ["<Leader>gd"] = { "delete_branch", desc = "Delete a branch" },
-        ["<Leader>gs"] = { "stash_changes", desc = "Stash changes" },
-        ["<Leader>gT"] = { "pop_stash", desc = "Apply a stash" },
-        ["<Leader>gD"] = { "drop_stash", desc = "Drop a stash" },
+  {
+    "nvim-neo-tree/neo-tree.nvim",
+    opts = {
+      commands = {
+        commit_in_editor = function(state) commit(state) end,
+        commit_in_editor_and_push = function(state) commit(state, { push = true }) end,
+        amend_in_editor = function(state) commit(state, { amend = true }) end,
+        -- Not named as neo-tree's git_push, git_pull, git_revert_file and git_undo_last_commit: a source prefers
+        -- its own command to one of the same name given here, and those wait for git and ask at the cursor's row.
+        push_in_background = function(state) require("user.git_prompts").push(repository(state)) end,
+        pull_in_background = function(state) require("user.git_prompts").pull(repository(state)) end,
+        fetch_in_background = function(state) require("user.git").fetch(repository(state)) end,
+        undo_last_commit = function(state) require("user.git_prompts").undo_last_commit(repository(state)) end,
+        unstage_all = function(state) require("user.git").unstage_all(repository(state)) end,
+        revert_file = function(state)
+          local node = row(state)
+          if node then require("user.git_prompts").revert(repository(state), node:get_id(), node.name) end
+        end,
+        ignore_file = function(state)
+          local node = row(state)
+          if node then require("user.git").ignore(repository(state), node:get_id()) end
+        end,
+        switch_branch = function(state) require("user.git_prompts").switch_branch(repository(state)) end,
+        new_branch = function(state) require("user.git_prompts").new_branch(repository(state)) end,
+        delete_branch = function(state) require("user.git_prompts").delete_branch(repository(state)) end,
+        stash_changes = function(state) require("user.git_prompts").stash(repository(state)) end,
+        pop_stash = function(state) require("user.git_prompts").pop_stash(repository(state)) end,
+        drop_stash = function(state) require("user.git_prompts").drop_stash(repository(state)) end,
+        close_buffer = close_buffer,
+        clear_selection_or_cancel = function(state)
+          if next(state.selected) then
+            state.commands.clear_selection(state)
+          else
+            state.commands.cancel(state)
+          end
+        end,
       },
-    },
-    filesystem = {
+      event_handlers = {
+        { event = "neo_tree_buffer_enter", handler = set_buffer_keys },
+      },
       window = {
         mappings = {
-          f = "filter_on_submit", -- neo-tree's own f; AstroNvim made it the prefix of the find keys
-          ["f/"] = false,
-          ff = false,
-          fF = false,
-          fw = false,
-          fW = false,
+          -- as <Tab> and <S-Tab> change buffers outside the tree
+          ["<Tab>"] = "next_source",
+          ["<S-Tab>"] = "prev_source",
+          ["<C-S-i>"] = false, -- neo-tree's invert selection: the same key as <S-Tab>
+          ["<"] = false,
+          [">"] = false,
+          ["[b"] = false,
+          ["]b"] = false,
+          ["<esc>"] = { "clear_selection_or_cancel", desc = "Clear selection, or close the preview" },
+          ["<C-;>"] = false, -- neo-tree's clear selection
+          -- neo-tree's toggle folder (<CR> does that); while it is mapped, which-key cannot open on <Leader>
+          ["<space>"] = false,
+          T = false,
+          Tf = false,
+          Th = false,
+          Tv = false,
+          ["<Leader>tf"] = { "toggleterm_float", desc = "Terminal in this folder (float)" },
+          ["<Leader>th"] = { "toggleterm_horizontal", desc = "Terminal in this folder (horizontal)" },
+          ["<Leader>tv"] = { "toggleterm_vertical", desc = "Terminal in this folder (vertical)" },
+          ["<Leader>ff"] = { "find_files_in_dir", desc = "Find files in this folder" },
+          ["<Leader>fF"] = { "find_all_files_in_dir", desc = "Find all files in this folder" },
+          ["<Leader>fw"] = { "find_words_in_dir", desc = "Find words in this folder" },
+          ["<Leader>fW"] = { "find_all_words_in_dir", desc = "Find words in all files in this folder" },
+          ["<Leader>x"] = { "close_buffer", desc = "Close buffer" },
+          ["<Leader>ga"] = { "git_add_file", desc = "Stage file" },
+          ["<Leader>gA"] = { "git_add_all", desc = "Stage all" },
+          ["<Leader>gu"] = { "git_unstage_file", desc = "Unstage file" },
+          ["<Leader>gt"] = { "git_toggle_file_stage", desc = "Stage or unstage file" },
+          ["<Leader>gx"] = { "unstage_all", desc = "Unstage all" },
+          ["<Leader>gr"] = { "revert_file", desc = "Revert file" },
+          ["<Leader>gi"] = { "ignore_file", desc = "Ignore file" },
+          ["<Leader>gc"] = { "commit_in_editor", desc = "Commit" },
+          ["<Leader>gC"] = { "amend_in_editor", desc = "Amend last commit" },
+          ["<Leader>gg"] = { "commit_in_editor_and_push", desc = "Commit and push" },
+          ["<Leader>gU"] = { "undo_last_commit", desc = "Undo last commit" },
+          ["<Leader>gp"] = { "push_in_background", desc = "Push" },
+          ["<Leader>gl"] = { "pull_in_background", desc = "Pull" },
+          ["<Leader>gf"] = { "fetch_in_background", desc = "Fetch" },
+          ["<Leader>gb"] = { "switch_branch", desc = "Switch branch" },
+          ["<Leader>gB"] = { "new_branch", desc = "New branch" },
+          ["<Leader>gd"] = { "delete_branch", desc = "Delete a branch" },
+          ["<Leader>gs"] = { "stash_changes", desc = "Stash changes" },
+          ["<Leader>gT"] = { "pop_stash", desc = "Apply a stash" },
+          ["<Leader>gD"] = { "drop_stash", desc = "Drop a stash" },
+        },
+      },
+      filesystem = {
+        window = {
+          mappings = {
+            f = "filter_on_submit", -- neo-tree's own f; AstroNvim made it the prefix of the find keys
+            ["f/"] = false,
+            ff = false,
+            fF = false,
+            fw = false,
+            fW = false,
+          },
+        },
+      },
+      buffers = {
+        window = {
+          mappings = {
+            bd = false,
+            d = false,
+          },
+        },
+      },
+      git_status = {
+        window = {
+          mappings = {
+            A = false,
+            ga = false,
+            gu = false,
+            gt = false,
+            gr = false,
+            gc = false,
+            gg = false,
+            gp = false,
+            gl = false,
+            gU = false,
+          },
         },
       },
     },
-    buffers = {
-      window = {
-        mappings = {
-          bd = false,
-          d = false,
-        },
-      },
-    },
-    git_status = {
-      window = {
-        mappings = {
-          A = false,
-          ga = false,
-          gu = false,
-          gt = false,
-          gr = false,
-          gc = false,
-          gg = false,
-          gp = false,
-          gl = false,
-          gU = false,
-        },
-      },
-    },
+  },
+  -- After the options above (same file, next in order), as it turns off every key they map.
+  {
+    "nvim-neo-tree/neo-tree.nvim",
+    opts = function(_, opts) require("user.leetcode.tree").add_to(opts) end,
   },
 }

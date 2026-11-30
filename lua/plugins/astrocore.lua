@@ -44,7 +44,8 @@ return {
         ["<Leader>cC"] = { "<Cmd>foldopen<CR>", desc = "Open fold" },
         ["<Leader>w"] = { false, desc = "Toggle wrap" }, -- the same for AstroNvim's save
         ["<Leader>ww"] = { function() require("astrocore.toggles").wrap() end, desc = "Toggle wrap" },
-        ["\\"] = { "<Cmd>Neotree toggle<CR>", desc = "Toggle Explorer" },
+        -- in a LeetCode tab, the Problems view instead (lua/user/leetcode/tree/view.lua)
+        ["\\"] = { function() require("user.leetcode.tree.view").toggle() end, desc = "Toggle Explorer" },
         ["<Leader>e"] = false, -- AstroNvim's explorer toggle and focus: \ does that
         ["<Leader>o"] = false,
         ["<Leader>R"] = false, -- AstroNvim's rename file: <Leader>R is the Rust group (plugins/rust.lua)

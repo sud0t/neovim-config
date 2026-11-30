@@ -8,14 +8,25 @@
 -- was run from, or to the dashboard, instead of quitting Neovim. In LeetCode's buffers <Leader>L holds its
 -- actions and the keys of no use there are hidden; a solution is saved as its window closes. A failed request
 -- gets an honest text that holds nothing LeetCode sent, never leaves the runner busy, and a submission is never
--- sent twice. The hooks below use parts of the plugin that are not its API: run tests/run.sh leetcode
--- leetcode_problem leetcode_exit leetcode_python before keeping an update of the plugin.
+-- sent twice. The menu's "Last Session" (l) reopens the problems that were open when LeetCode or Neovim was last
+-- left. In a LeetCode tab \ shows the Problems view in neo-tree (lua/user/leetcode/tree/), which closes with its
+-- tab's problem or menu. The hooks below use parts of the plugin that are not its API: run tests/run.sh leetcode
+-- leetcode_problem leetcode_exit leetcode_python leetcode_resume leetcode_tree before keeping an update of the
+-- plugin.
 
 -- The config's parts that follow LeetCode, each a module with on_enter (after :Leet has started) and on_leave
 -- (at :Leet exit, after the plugin has closed the problems). Leaving runs them in reverse. A new feature adds its
--- module here.
-local PARTS =
-  { "user.leetcode", "user.leetcode.python", "user.leetcode.keys", "user.leetcode.solutions", "user.leetcode.exit" }
+-- module here. (last_session takes its record before any of them leaves, in a hook before the plugin closes the
+-- problems: its place among them does not matter.)
+local PARTS = {
+  "user.leetcode",
+  "user.leetcode.python",
+  "user.leetcode.keys",
+  "user.leetcode.solutions",
+  "user.leetcode.exit",
+  "user.leetcode.last_session",
+  "user.leetcode.tree.view",
+}
 
 -- One hook per part: lists, not one function, so that the plugin runs each under its own pcall
 -- (lua/leetcode/utils.lua, exec_hooks) and a part that fails does not stop the others.
@@ -87,8 +98,28 @@ return {
   },
   {
     "AstroNvim/astrocore",
-    -- No session is saved while LeetCode's storage directory is the working directory (from :Leet to :Leet exit):
-    -- it would reopen solution files without their problems, in that directory.
-    opts = function(_, opts) table.insert(opts.sessions.ignore.dirs, require("user.leetcode.buffers").home()) end,
+    opts = function(_, opts)
+      -- No session is saved while LeetCode's storage directory is the working directory (from :Leet to :Leet
+      -- exit): it would reopen solution files without their problems, in that directory.
+      table.insert(opts.sessions.ignore.dirs, require("user.leetcode.buffers").home())
+      -- The Problems view goes with its tab's problem or menu (lua/user/leetcode/tree/view.lua says how). Made here,
+      -- at startup, not as LeetCode starts: neo-tree makes its own WinClosed handler when it loads, and this one
+      -- must run before it (autocommands run in the order they were made), or neo-tree would already have
+      -- scheduled its close of the last window, which then closes whatever window is current (after :AstroReload,
+      -- which makes them again, the view refuses to open). Outside LeetCode each returns after one check, loading
+      -- nothing. (No `return` in the callbacks: a true result would delete the autocommand.)
+      opts.autocmds[require("user.leetcode.tree.view").AUGROUP] = {
+        {
+          event = "WinClosed",
+          desc = "Close the LeetCode view with its problem or menu",
+          callback = function(ev) require("user.leetcode.tree.view").on_win_closed(tonumber(ev.match)) end,
+        },
+        {
+          event = "QuitPre",
+          desc = "Close the LeetCode view before its problem or menu",
+          callback = function() require("user.leetcode.tree.view").on_quit_pre() end,
+        },
+      }
+    end,
   },
 }

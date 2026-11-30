@@ -10,9 +10,9 @@
 -- choice of a session (pure), the plugin's parts (the button, :Leet cookie browser, the cookie file and its
 -- mode, the check with LeetCode, the menu), the flow (every answer the user can get), the requests (W1 the text of
 -- every refusal, S1 found quickly, W2 the guards still hold after :Leet exit and :Leet, W3 a submission is sent once,
--- W4 a request that fails before an answer reaches its caller, W5 in verify, W6 the guards are installed once, S5
--- before anything else in the plugin's config), and the dashboard entry. That the first :Leet installs them is
--- tests/leetcode_exit.lua's check: here an earlier :Leet has.
+-- W4 a request that fails before an answer reaches its caller, S8 no retry while Neovim waits, W5 in verify, W6
+-- the guards are installed once, S5 before anything else in the plugin's config), and the dashboard entry. That
+-- the first :Leet installs them is tests/leetcode_exit.lua's check: here an earlier :Leet has.
 -- Left to check by hand: with the network off, :Leet run says "Could not reach LeetCode", and with it back the
 -- next run goes out (no "Runner is busy").
 -- Nothing here reaches the network, starts a browser or reads a real profile: LeetCode is a stand-in for
@@ -545,7 +545,7 @@ local run, err = xpcall(function()
   table.remove(list._.items, 1)
   ok(
     "a button on a key in use is refused",
-    not pcall(plugin.add_button, { text = "x", icon = "x", key = "s", on_press = function() end })
+    not pcall(plugin.add_button, "signin", 1, { text = "x", icon = "x", key = "s", on_press = function() end })
   )
   table.insert(list._.items, 1, ours)
 
@@ -1227,8 +1227,6 @@ local run, err = xpcall(function()
       { status = 200, body = "<html>" .. MARK },
       errors.unreadable(200, website),
     },
-    -- (leetcode.nvim retries it and then returns nothing)
-    { "a server error", { status = 500, body = MARK }, errors.SERVER_ERROR },
   } do
     local name, says, text = unpack(sync_case)
     local ran, res, now_err = get_now(says)
@@ -1238,7 +1236,18 @@ local run, err = xpcall(function()
       vim.inspect { ran, res, now_err }
     )
   end
-  local ran, res, now_err = get_now { status = 200, body = [[{"data":1}]] }
+  -- S8: a server error is not retried while Neovim waits (leetcode.nvim would send it five more times)
+  local sent = #lc.of(ENDPOINT)
+  local ran, res, now_err = get_now { status = 500, body = MARK }
+  ok(
+    "S8 without a callback, a server error is sent once, nothing raised, its fixed text (else leetcode.nvim changed: utils.curl is not called through its table)",
+    ran
+      and #lc.of(ENDPOINT) == sent + 1
+      and now_err
+      and now_err.msg == "LeetCode had a server error (HTTP 500). Try again later.",
+    vim.inspect { ran, #lc.of(ENDPOINT) - sent, now_err and now_err.msg }
+  )
+  ran, res, now_err = get_now { status = 200, body = [[{"data":1}]] }
   ok("W4 without a callback, an answer still arrives", ran and res and res.data == 1 and now_err == nil)
   interpreter.check("x1", function() end)
   wait_for("the check", function() return #lc.of "check" > 0 end)

@@ -354,7 +354,7 @@ end
 --- cookie's file to the user. Reads no cookies.
 function M.on_enter()
   plugin.add_cookie_command(COMMAND, M.sign_in)
-  plugin.add_button { text = "Sign in (By Browser)", icon = ICON, key = KEY, on_press = M.sign_in }
+  plugin.add_button("signin", 1, { text = "Sign in (By Browser)", icon = ICON, key = KEY, on_press = M.sign_in })
   -- (last: a file that cannot be narrowed raises, and must not cost the user the button and the command)
   plugin.protect_cookie_file()
 end
